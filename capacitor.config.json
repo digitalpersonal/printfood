@@ -3,7 +3,13 @@
   "appName": "PrintFood",
   "webDir": "dist",
   "server": {
-    "androidScheme": "https"
+    "url": "https://printfood.vercel.app",
+    "cleartext": false,
+    "androidScheme": "https",
+    "allowNavigation": [
+      "printfood.vercel.app",
+      "*.vercel.app"
+    ]
   },
   "android": {
     "allowMixedContent": true

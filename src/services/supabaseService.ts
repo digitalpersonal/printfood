@@ -1,7 +1,8 @@
 import { supabase, isSupabaseConfigured, uuidv4 } from '../lib/supabase';
 import { Business, Category, Product, Order, OrderItem, Attendant, PrinterConfig, PrintJob, AdminUser, SystemUser } from '../types';
-import { DEFAULT_BUSINESS, DEFAULT_CATEGORIES, DEFAULT_PRODUCTS, DEFAULT_ATTENDANTS, DEFAULT_PRINTER_CONFIG, DEFAULT_ADMIN, MASTER_ADMIN_CREDENTIALS } from '../data/initialData';
+import { DEFAULT_BUSINESS, DEFAULT_CATEGORIES, DEFAULT_PRODUCTS, DEFAULT_ATTENDANTS, DEFAULT_PRINTER_CONFIG, DEFAULT_ADMIN, MASTER_ADMIN_VERIFIER } from '../data/initialData';
 import { saveOrderOffline, savePrintJobOffline, getOrdersOffline, getPrintJobsOffline } from '../lib/offlineDb';
+import { hashPassword, isPasswordHashed, verifyMasterCredentials, verifyStoredPassword } from '../lib/authCrypto';
 
 const LOCAL_ORDERS_KEY = 'printfood_local_orders';
 const LOCAL_BUSINESS_KEY = 'printfood_local_business';
@@ -132,16 +133,20 @@ export const supabaseService = {
     } else {
       localStorage.removeItem(ACTIVE_BUSINESS_ID_KEY);
     }
-    // Ao trocar de empresa, limpa carrinho, atendente e sessão local anterior para evitar vazamento entre lojas
+    // Ao trocar de empresa, limpa carrinho, atendente e caches da loja anterior; mantém sessão apenas se for Administrador Geral
     if (currentId !== businessId) {
       localStorage.removeItem('printfood_local_cart');
       localStorage.removeItem(LOCAL_ACTIVE_ATTENDANT_KEY);
-      localStorage.removeItem(LOCAL_ADMIN_AUTH_KEY);
       localStorage.removeItem(LOCAL_ATTENDANTS_KEY);
       localStorage.removeItem(LOCAL_PRODUCTS_KEY);
       localStorage.removeItem(LOCAL_CATEGORIES_KEY);
+
+      const sessionUser = this.getCurrentSessionUser();
+      if (!sessionUser || sessionUser.role !== 'admin_geral') {
+        localStorage.removeItem(LOCAL_ADMIN_AUTH_KEY);
+        window.dispatchEvent(new CustomEvent('printfood:admin-auth-changed', { detail: null }));
+      }
       window.dispatchEvent(new CustomEvent('printfood:attendant-changed', { detail: null }));
-      window.dispatchEvent(new CustomEvent('printfood:admin-auth-changed', { detail: null }));
     }
     window.dispatchEvent(new CustomEvent('printfood:business-changed', { detail: businessId }));
   },
@@ -206,13 +211,16 @@ export const supabaseService = {
     stone_code?: string;
   }): Promise<{ data: Business | null; error: any }> {
     const newId = uuidv4();
+    const rawPass = (payload.access_password || '').trim();
+    const hashedAccessPass = rawPass ? await hashPassword(rawPass, 'printfood-biz-v1') : null;
+
     const record: any = {
       id: newId,
       name: payload.name.trim(),
       document: (payload.document || '').trim() || null,
       phone: (payload.phone || '').trim() || null,
       owner_email: (payload.owner_email || '').trim().toLowerCase() || null,
-      access_password: (payload.access_password || '').trim() || null,
+      access_password: hashedAccessPass,
       stone_code: (payload.stone_code || '').trim() || null,
     };
 
@@ -243,16 +251,12 @@ export const supabaseService = {
             .single();
           if (retryError) return { data: null, error: retryError };
           const merged = mergeBusinessMeta(retryData);
-          this.setActiveBusinessId(merged.id);
-          localStorage.setItem(LOCAL_BUSINESS_KEY, JSON.stringify(merged));
           return { data: merged, error: null };
         }
         return { data: null, error };
       }
 
       const merged = mergeBusinessMeta(data);
-      this.setActiveBusinessId(merged.id);
-      localStorage.setItem(LOCAL_BUSINESS_KEY, JSON.stringify(merged));
       return { data: merged, error: null };
     } catch (err) {
       return { data: null, error: err };
@@ -260,27 +264,44 @@ export const supabaseService = {
   },
 
   async updateBusiness(business: Business): Promise<Business> {
-    saveBusinessMeta(business.id, {
-      owner_email: business.owner_email || null,
-      access_password: business.access_password || null,
-      stone_code: business.stone_code || null,
+    const rawPass = (business.access_password || '').trim();
+    const normalizedPass = rawPass
+      ? isPasswordHashed(rawPass)
+        ? rawPass
+        : await hashPassword(rawPass, 'printfood-biz-v1')
+      : null;
+
+    const updatedBiz: Business = {
+      ...business,
+      owner_email: (business.owner_email || '').trim().toLowerCase() || null,
+      access_password: normalizedPass,
+      stone_code: (business.stone_code || '').trim() || null,
+    };
+
+    saveBusinessMeta(updatedBiz.id, {
+      owner_email: updatedBiz.owner_email || null,
+      access_password: updatedBiz.access_password || null,
+      stone_code: updatedBiz.stone_code || null,
     });
-    localStorage.setItem(LOCAL_BUSINESS_KEY, JSON.stringify(business));
+    const activeBizId = this.getActiveBusinessId();
+    if (!activeBizId || activeBizId === updatedBiz.id) {
+      localStorage.setItem(LOCAL_BUSINESS_KEY, JSON.stringify(updatedBiz));
+    }
     
     if (!this.isDemoMode && isSupabaseConfigured()) {
       try {
         const updatePayload: any = {
-          name: business.name,
-          document: business.document,
-          phone: business.phone,
-          owner_email: business.owner_email || null,
-          access_password: business.access_password || null,
-          stone_code: business.stone_code || null,
+          name: updatedBiz.name,
+          document: updatedBiz.document,
+          phone: updatedBiz.phone,
+          owner_email: updatedBiz.owner_email || null,
+          access_password: updatedBiz.access_password || null,
+          stone_code: updatedBiz.stone_code || null,
         };
         const { data, error } = await supabase
           .from('business')
           .update(updatePayload)
-          .eq('id', business.id)
+          .eq('id', updatedBiz.id)
           .select()
           .single();
 
@@ -302,7 +323,59 @@ export const supabaseService = {
         console.warn('Supabase business update failed, using local:', err);
       }
     }
-    return business;
+    return updatedBiz;
+  },
+
+  async deleteBusiness(businessId: string): Promise<{ success: boolean; error?: any }> {
+    try {
+      const metaAll = JSON.parse(localStorage.getItem(BUSINESS_META_KEY) || '{}');
+      delete metaAll[businessId];
+      localStorage.setItem(BUSINESS_META_KEY, JSON.stringify(metaAll));
+    } catch {
+      // ignore
+    }
+
+    if (this.getActiveBusinessId() === businessId) {
+      this.setActiveBusinessId(null);
+      localStorage.removeItem(LOCAL_BUSINESS_KEY);
+    }
+
+    // Limpa pedidos locais dessa empresa
+    try {
+      const localOrders: Order[] = JSON.parse(localStorage.getItem(LOCAL_ORDERS_KEY) || '[]');
+      const remaining = localOrders.filter(o => o.business_id !== businessId);
+      localStorage.setItem(LOCAL_ORDERS_KEY, JSON.stringify(remaining));
+    } catch {
+      // ignore
+    }
+
+    if (!this.isDemoMode && isSupabaseConfigured()) {
+      try {
+        // Remove registros filhos primeiro para garantir exclusão mesmo sem CASCADE configurado
+        await supabase.from('print_jobs').delete().eq('business_id', businessId);
+        await supabase.from('attendants').delete().eq('business_id', businessId);
+        await supabase.from('products').delete().eq('business_id', businessId);
+        await supabase.from('categories').delete().eq('business_id', businessId);
+
+        const { data: bizOrders } = await supabase
+          .from('orders')
+          .select('id')
+          .eq('business_id', businessId);
+        if (bizOrders && bizOrders.length > 0) {
+          const orderIds = bizOrders.map((o: any) => o.id);
+          await supabase.from('order_items').delete().in('order_id', orderIds);
+          await supabase.from('orders').delete().eq('business_id', businessId);
+        }
+
+        const { error } = await supabase.from('business').delete().eq('id', businessId);
+        if (error) return { success: false, error };
+      } catch (err) {
+        return { success: false, error: err };
+      }
+    }
+
+    window.dispatchEvent(new CustomEvent('printfood:business-deleted', { detail: { id: businessId } }));
+    return { success: true };
   },
 
   async getCategories(businessId: string, _force?: boolean): Promise<Category[]> {
@@ -329,6 +402,25 @@ export const supabaseService = {
     }
   },
 
+  async getAllCategoriesForMaster(): Promise<Category[]> {
+    if (this.isDemoMode || !isSupabaseConfigured()) {
+      const saved = localStorage.getItem(LOCAL_CATEGORIES_KEY);
+      return saved ? JSON.parse(saved) : DEFAULT_CATEGORIES;
+    }
+
+    try {
+      const { data, error } = await supabase
+        .from('categories')
+        .select('*')
+        .order('display_order');
+      if (error) throw error;
+      return data || [];
+    } catch {
+      const saved = localStorage.getItem(LOCAL_CATEGORIES_KEY);
+      return saved ? JSON.parse(saved) : DEFAULT_CATEGORIES;
+    }
+  },
+
   async saveCategory(categoryData: {
     id?: string;
     business_id: string;
@@ -343,15 +435,15 @@ export const supabaseService = {
       display_order: Number(categoryData.display_order) || 1,
       active: categoryData.active !== undefined ? categoryData.active : true
     };
-    const categories = await this.getCategories(category.business_id);
-    const existingIndex = categories.findIndex(c => c.id === category.id);
-    let updated: Category[];
-    if (existingIndex >= 0) {
-      updated = categories.map(c => c.id === category.id ? category : c);
-    } else {
-      updated = [...categories, category];
+    const activeBizId = this.getActiveBusinessId();
+    if (!activeBizId || activeBizId === category.business_id) {
+      const categories = await this.getCategories(category.business_id);
+      const existingIndex = categories.findIndex(c => c.id === category.id);
+      const updated = existingIndex >= 0
+        ? categories.map(c => c.id === category.id ? category : c)
+        : [...categories, category];
+      localStorage.setItem(LOCAL_CATEGORIES_KEY, JSON.stringify(updated));
     }
-    localStorage.setItem(LOCAL_CATEGORIES_KEY, JSON.stringify(updated));
 
     if (!this.isDemoMode && isSupabaseConfigured()) {
       try {
@@ -434,6 +526,25 @@ export const supabaseService = {
     }
   },
 
+  async getAllProductsForMaster(): Promise<Product[]> {
+    if (this.isDemoMode || !isSupabaseConfigured()) {
+      const saved = localStorage.getItem(LOCAL_PRODUCTS_KEY);
+      return saved ? JSON.parse(saved) : DEFAULT_PRODUCTS;
+    }
+
+    try {
+      const { data, error } = await supabase
+        .from('products')
+        .select('*')
+        .order('name');
+      if (error) throw error;
+      return data || [];
+    } catch {
+      const saved = localStorage.getItem(LOCAL_PRODUCTS_KEY);
+      return saved ? JSON.parse(saved) : DEFAULT_PRODUCTS;
+    }
+  },
+
   getLocalProducts(): Product[] {
     const saved = localStorage.getItem(LOCAL_PRODUCTS_KEY);
     return saved ? JSON.parse(saved) : DEFAULT_PRODUCTS;
@@ -465,16 +576,15 @@ export const supabaseService = {
       display_order: Number(productData.display_order) || 1
     };
 
-    const local = this.getLocalProducts();
-    const existingIdx = local.findIndex(p => p.id === cleanProduct.id);
-    let updatedLocal: Product[];
-    if (existingIdx >= 0) {
-      updatedLocal = [...local];
-      updatedLocal[existingIdx] = cleanProduct;
-    } else {
-      updatedLocal = [...local, cleanProduct];
+    const activeBizId = this.getActiveBusinessId();
+    if (!activeBizId || activeBizId === cleanProduct.business_id) {
+      const local = this.getLocalProducts();
+      const existingIdx = local.findIndex(p => p.id === cleanProduct.id);
+      const updatedLocal = existingIdx >= 0
+        ? local.map(p => p.id === cleanProduct.id ? cleanProduct : p)
+        : [...local, cleanProduct];
+      localStorage.setItem(LOCAL_PRODUCTS_KEY, JSON.stringify(updatedLocal));
     }
-    localStorage.setItem(LOCAL_PRODUCTS_KEY, JSON.stringify(updatedLocal));
 
     if (!this.isDemoMode && isSupabaseConfigured()) {
       try {
@@ -597,6 +707,37 @@ export const supabaseService = {
       console.warn('Erro ao buscar consolidado master no Supabase, usando cache local:', err);
       return (await getLocalOrdersUnified()).map(mergeOrderStoneMeta);
     }
+  },
+
+  async deleteOrder(orderId: string): Promise<boolean> {
+    try {
+      const localOrders: Order[] = JSON.parse(localStorage.getItem(LOCAL_ORDERS_KEY) || '[]');
+      localStorage.setItem(LOCAL_ORDERS_KEY, JSON.stringify(localOrders.filter(o => o.id !== orderId)));
+    } catch {
+      // ignore
+    }
+
+    try {
+      const { getDB } = await import('../lib/offlineDb');
+      const db = await getDB();
+      await db.delete('orders', orderId);
+    } catch {
+      // ignore
+    }
+
+    if (!this.isDemoMode && isSupabaseConfigured()) {
+      try {
+        await supabase.from('order_items').delete().eq('order_id', orderId);
+        const { error } = await supabase.from('orders').delete().eq('id', orderId);
+        if (error) throw error;
+      } catch (err) {
+        console.warn('Erro ao excluir pedido no Supabase:', err);
+        return false;
+      }
+    }
+
+    window.dispatchEvent(new CustomEvent('printfood:order-updated', { detail: { id: orderId, deleted: true } }));
+    return true;
   },
 
   async createOrder(
@@ -823,15 +964,49 @@ export const supabaseService = {
     }
   },
 
+  async getAllAttendantsForMaster(): Promise<Attendant[]> {
+    if (this.isDemoMode || !isSupabaseConfigured()) {
+      const saved = localStorage.getItem(LOCAL_ATTENDANTS_KEY);
+      return saved ? JSON.parse(saved) : DEFAULT_ATTENDANTS;
+    }
+
+    try {
+      const { data, error } = await supabase
+        .from('attendants')
+        .select('*')
+        .order('name');
+      if (error) throw error;
+      const localAttendants: Attendant[] = JSON.parse(localStorage.getItem(LOCAL_ATTENDANTS_KEY) || '[]');
+      return (data || []).map((att: any) => {
+        const local = localAttendants.find(l => l.id === att.id);
+        return {
+          ...att,
+          email: att.email || (local && local.email) || `${att.name.toLowerCase().replace(/\s+/g, '')}@printfood.com`,
+          password: att.password || (local && local.password) || '',
+        };
+      });
+    } catch {
+      const saved = localStorage.getItem(LOCAL_ATTENDANTS_KEY);
+      return saved ? JSON.parse(saved) : DEFAULT_ATTENDANTS;
+    }
+  },
+
   async saveAttendant(attendant: Partial<Attendant> & { business_id: string }): Promise<Attendant | null> {
     const isNew = !attendant.id;
     const attendantId = attendant.id || uuidv4();
+    const rawPassword = (attendant.password || '').trim();
+    const hashedAttendantPass = rawPassword
+      ? isPasswordHashed(rawPassword)
+        ? rawPassword
+        : await hashPassword(rawPassword, 'printfood-att-v1')
+      : await hashPassword('123456', 'printfood-att-v1');
+
     const attendantToSave: Attendant = {
       id: attendantId,
       business_id: attendant.business_id,
       name: attendant.name || 'Novo Atendente',
       email: (attendant.email || '').trim().toLowerCase() || `${(attendant.name || '').toLowerCase().replace(/\s+/g, '')}@printfood.com`,
-      password: attendant.password || '123456',
+      password: hashedAttendantPass,
       code: attendant.code || String(Math.floor(10 + Math.random() * 90)),
       role: attendant.role === 'caixa' ? 'caixa' : 'atendente',
       active: attendant.active !== undefined ? attendant.active : true,
@@ -1245,9 +1420,10 @@ export const supabaseService = {
   },
 
   async login(
-    emailInput: string, 
-    passwordInput: string
-  ): Promise<{ success: boolean; user?: SystemUser; error?: string }> {
+    emailInput: string,
+    passwordInput: string,
+    scopeBusinessId?: string
+  ): Promise<{ success: boolean; user?: SystemUser; business?: Business | null; error?: string }> {
     const cleanEmail = (emailInput || '').trim().toLowerCase();
     const cleanPassword = (passwordInput || '').trim();
 
@@ -1255,34 +1431,48 @@ export const supabaseService = {
       return { success: false, error: 'Informe o e-mail e a senha de acesso.' };
     }
 
-    const expectedEmail = MASTER_ADMIN_CREDENTIALS.email.toLowerCase();
-    const expectedPassword = MASTER_ADMIN_CREDENTIALS.password;
-
     // 1. Administrador Geral (Master)
-    if (cleanEmail === expectedEmail && cleanPassword === expectedPassword) {
+    const isMasterMatch = await verifyMasterCredentials(
+      cleanEmail,
+      cleanPassword,
+      MASTER_ADMIN_VERIFIER.email,
+      MASTER_ADMIN_VERIFIER.passwordHash
+    );
+    if (isMasterMatch) {
       const user: SystemUser = {
-        email: MASTER_ADMIN_CREDENTIALS.email,
+        email: MASTER_ADMIN_VERIFIER.email,
         name: DEFAULT_ADMIN.name,
         role: 'admin_geral',
-        authenticated_at: new Date().toISOString()
+        authenticated_at: new Date().toISOString(),
       };
 
       localStorage.setItem(LOCAL_ADMIN_AUTH_KEY, JSON.stringify(user));
       window.dispatchEvent(new CustomEvent('printfood:admin-auth-changed', { detail: user }));
-      return { success: true, user };
+      return { success: true, user, business: null };
     }
 
-    // 1b. Dono / Administrador da Empresa Ativa (Multiempresa)
+    // Carrega lista de restaurantes para login multiempresa automático
+    let allBusinesses: Business[] = [];
     try {
-      const savedBiz = localStorage.getItem(LOCAL_BUSINESS_KEY);
-      if (savedBiz) {
-        const biz: Business = mergeBusinessMeta(JSON.parse(savedBiz));
-        if (
-          biz.owner_email &&
-          biz.access_password &&
-          biz.owner_email.trim().toLowerCase() === cleanEmail &&
-          biz.access_password.trim() === cleanPassword
-        ) {
+      const { data } = await this.listBusinesses();
+      allBusinesses = data || [];
+    } catch {
+      allBusinesses = [];
+    }
+
+    // 2. Dono / Gestor da Loja (owner_email + access_password)
+    const candidateBusinesses = scopeBusinessId
+      ? allBusinesses.filter(b => b.id === scopeBusinessId)
+      : allBusinesses;
+
+    for (const biz of candidateBusinesses) {
+      if (
+        biz.owner_email &&
+        biz.access_password &&
+        biz.owner_email.trim().toLowerCase() === cleanEmail
+      ) {
+        const passOk = await verifyStoredPassword(cleanPassword, biz.access_password, 'printfood-biz-v1');
+        if (passOk) {
           const user: SystemUser = {
             email: biz.owner_email,
             name: `Gestor • ${biz.name}`,
@@ -1290,18 +1480,19 @@ export const supabaseService = {
             business_id: biz.id,
             authenticated_at: new Date().toISOString(),
           };
+          if (!scopeBusinessId) {
+            localStorage.setItem(ACTIVE_BUSINESS_ID_KEY, biz.id);
+            localStorage.setItem(LOCAL_BUSINESS_KEY, JSON.stringify(biz));
+          }
           localStorage.setItem(LOCAL_ADMIN_AUTH_KEY, JSON.stringify(user));
           window.dispatchEvent(new CustomEvent('printfood:admin-auth-changed', { detail: user }));
-          return { success: true, user };
+          return { success: true, user, business: biz };
         }
       }
-    } catch {
-      // ignore
     }
 
-    // 2. Atendentes e Caixas previamente cadastrados (isolados pela empresa ativa)
+    // 3. Atendentes e Caixas cadastrados (globalmente na tela de login, ou isolados em scopeBusinessId)
     try {
-      const activeBizId = this.getActiveBusinessId();
       let attendantsList: Attendant[] = [];
       const saved = localStorage.getItem(LOCAL_ATTENDANTS_KEY);
       if (saved) {
@@ -1310,85 +1501,109 @@ export const supabaseService = {
         } catch {
           attendantsList = DEFAULT_ATTENDANTS;
         }
-      } else {
-        attendantsList = DEFAULT_ATTENDANTS;
       }
 
-      // Se conectado ao Supabase, tenta carregar atualizado apenas da empresa ativa
       if (isSupabaseConfigured() && !this.isDemoMode) {
         try {
           let query = supabase.from('attendants').select('*').eq('active', true);
-          if (activeBizId) {
-            query = query.eq('business_id', activeBizId);
+          if (scopeBusinessId) {
+            query = query.eq('business_id', scopeBusinessId);
           }
           const { data } = await query;
           if (data && data.length > 0) {
             attendantsList = data;
           }
         } catch {
-          /* fallback para a lista local */
+          /* fallback para cache local */
         }
       }
 
-      const matched = attendantsList.find(a => 
-        a.active !== false &&
-        (!activeBizId || a.business_id === activeBizId) &&
-        (a.email || '').trim().toLowerCase() === cleanEmail &&
-        (a.password || '').trim() === cleanPassword
+      const emailCandidates = attendantsList.filter(
+        a =>
+          a.active !== false &&
+          (!scopeBusinessId || a.business_id === scopeBusinessId) &&
+          (a.email || '').trim().toLowerCase() === cleanEmail
       );
 
-      if (matched) {
-        const user: SystemUser = {
-          id: matched.id,
-          email: matched.email,
-          name: matched.name,
-          role: matched.role === 'caixa' ? 'caixa' : 'atendente',
-          business_id: matched.business_id,
-          authenticated_at: new Date().toISOString()
-        };
+      for (const candidate of emailCandidates) {
+        const passOk = await verifyStoredPassword(cleanPassword, candidate.password, 'printfood-att-v1');
+        if (passOk) {
+          const matchedBiz = allBusinesses.find(b => b.id === candidate.business_id) || null;
+          const user: SystemUser = {
+            id: candidate.id,
+            email: candidate.email,
+            name: candidate.name,
+            role: candidate.role === 'caixa' ? 'caixa' : 'atendente',
+            business_id: candidate.business_id,
+            authenticated_at: new Date().toISOString(),
+          };
 
-        localStorage.setItem(LOCAL_ADMIN_AUTH_KEY, JSON.stringify(user));
-        this.setActiveAttendant(matched);
-        window.dispatchEvent(new CustomEvent('printfood:admin-auth-changed', { detail: user }));
-        return { success: true, user };
+          if (!scopeBusinessId && matchedBiz) {
+            localStorage.setItem(ACTIVE_BUSINESS_ID_KEY, matchedBiz.id);
+            localStorage.setItem(LOCAL_BUSINESS_KEY, JSON.stringify(matchedBiz));
+          }
+          localStorage.setItem(LOCAL_ADMIN_AUTH_KEY, JSON.stringify(user));
+          this.setActiveAttendant(candidate);
+          window.dispatchEvent(new CustomEvent('printfood:admin-auth-changed', { detail: user }));
+          return { success: true, user, business: matchedBiz };
+        }
       }
     } catch (err) {
       console.warn('Erro ao validar credenciais:', err);
     }
 
-    // 3. Fallback: Supabase Auth nativo
+    // 4. Fallback: Supabase Auth nativo
     if (isSupabaseConfigured()) {
       try {
         const { data, error } = await supabase.auth.signInWithPassword({
           email: cleanEmail,
-          password: cleanPassword
+          password: cleanPassword,
         });
 
         if (!error && data?.user) {
+          const role =
+            cleanEmail === MASTER_ADMIN_VERIFIER.email.toLowerCase()
+              ? 'admin_geral'
+              : ((data.user.user_metadata?.role as any) || 'caixa');
+          const bizId = data.user.user_metadata?.business_id as string | undefined;
+          const matchedBiz = bizId ? allBusinesses.find(b => b.id === bizId) || null : null;
+
+          if (scopeBusinessId && role !== 'admin_geral' && bizId !== scopeBusinessId) {
+            return {
+              success: false,
+              error: 'Este usuário não pertence a este restaurante.',
+            };
+          }
+
           const user: SystemUser = {
             id: data.user.id,
             email: data.user.email || cleanEmail,
             name: data.user.user_metadata?.name || 'Operador',
-            role: (data.user.user_metadata?.role as any) || 'caixa',
-            authenticated_at: new Date().toISOString()
+            role,
+            business_id: bizId,
+            authenticated_at: new Date().toISOString(),
           };
+          if (!scopeBusinessId && matchedBiz) {
+            localStorage.setItem(ACTIVE_BUSINESS_ID_KEY, matchedBiz.id);
+            localStorage.setItem(LOCAL_BUSINESS_KEY, JSON.stringify(matchedBiz));
+          }
           localStorage.setItem(LOCAL_ADMIN_AUTH_KEY, JSON.stringify(user));
           window.dispatchEvent(new CustomEvent('printfood:admin-auth-changed', { detail: user }));
-          return { success: true, user };
+          return { success: true, user, business: matchedBiz };
         }
       } catch {
         /* ignore */
       }
     }
 
-    return { 
-      success: false, 
-      error: 'E-mail ou senha inválidos. Verifique suas credenciais de Atendente ou Caixa.' 
+    return {
+      success: false,
+      error: 'E-mail ou senha inválidos. Verifique suas credenciais.',
     };
   },
 
   async loginAdmin(
-    emailInput: string, 
+    emailInput: string,
     passwordInput: string
   ): Promise<{ success: boolean; admin?: AdminUser; error?: string }> {
     const res = await this.login(emailInput, passwordInput);
@@ -1398,9 +1613,9 @@ export const supabaseService = {
         admin: {
           email: res.user.email,
           name: res.user.name,
-          role: 'admin_geral',
-          authenticated_at: res.user.authenticated_at
-        }
+          role: res.user.role,
+          authenticated_at: res.user.authenticated_at,
+        },
       };
     }
     return { success: false, error: res.error };
@@ -1408,6 +1623,10 @@ export const supabaseService = {
 
   logout(): void {
     localStorage.removeItem(LOCAL_ADMIN_AUTH_KEY);
+    localStorage.removeItem(LOCAL_ACTIVE_ATTENDANT_KEY);
+    localStorage.removeItem(ACTIVE_BUSINESS_ID_KEY);
+    localStorage.removeItem(LOCAL_BUSINESS_KEY);
+    localStorage.removeItem('printfood_local_cart');
     if (isSupabaseConfigured()) {
       try {
         supabase.auth.signOut();
@@ -1415,7 +1634,9 @@ export const supabaseService = {
         /* ignore */
       }
     }
+    window.dispatchEvent(new CustomEvent('printfood:attendant-changed', { detail: null }));
     window.dispatchEvent(new CustomEvent('printfood:admin-auth-changed', { detail: null }));
+    window.dispatchEvent(new CustomEvent('printfood:business-changed', { detail: null }));
   },
 
   logoutAdmin(): void {

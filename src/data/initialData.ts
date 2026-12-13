@@ -13,14 +13,14 @@ export const DEFAULT_CATEGORIES: Category[] = [];
 export const DEFAULT_PRODUCTS: Product[] = [];
 
 export const DEFAULT_ADMIN = {
-  email: 'digitalpersonal@gmail.com',
+  email: import.meta.env.VITE_MASTER_ADMIN_EMAIL || 'digitalpersonal@gmail.com',
   name: 'Administrador Geral',
   role: 'admin_geral' as const
 };
 
-export const MASTER_ADMIN_CREDENTIALS = {
-  email: 'digitalpersonal@gmail.com',
-  password: 'Mld3602#?+'
+export const MASTER_ADMIN_VERIFIER = {
+  email: import.meta.env.VITE_MASTER_ADMIN_EMAIL || 'digitalpersonal@gmail.com',
+  passwordHash: 'sha256:25f5d87ffc8656e2d70196f0a78d22530b6d3e4fcd0b63583f14092736e0f258'
 };
 
 export const DEFAULT_ATTENDANTS: Attendant[] = [];
@@ -124,6 +124,12 @@ CREATE TABLE IF NOT EXISTS attendants (
   active BOOLEAN DEFAULT true,
   created_at TIMESTAMPTZ DEFAULT now()
 );
+
+ALTER TABLE attendants ADD COLUMN IF NOT EXISTS email TEXT;
+ALTER TABLE attendants ADD COLUMN IF NOT EXISTS password TEXT;
+ALTER TABLE attendants ADD COLUMN IF NOT EXISTS code TEXT DEFAULT '01';
+ALTER TABLE attendants ADD COLUMN IF NOT EXISTS role TEXT DEFAULT 'atendente';
+ALTER TABLE attendants ADD COLUMN IF NOT EXISTS active BOOLEAN DEFAULT true;
 
 -- Fila de Impressão Remota (Celular -> PC)
 CREATE TABLE IF NOT EXISTS print_jobs (

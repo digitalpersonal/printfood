@@ -12,8 +12,10 @@ Este guia reúne tudo o que você precisa para compilar o APK do PrintFood, exec
 
 ---
 
-## 2. Como Gerar o APK Android (Capacitor)
-No diretório do projeto, instale o Capacitor Android (caso ainda não tenha gerado a pasta `android/`):
+## 2. Como Gerar o APK Android (Capacitor) abrindo direto da Vercel
+O arquivo `capacitor.config.json` já está apontando para **`https://printfood.vercel.app`** — assim todas as atualizações futuras publicadas na Vercel entram automaticamente na maquininha sem precisar reinstalar o APK (exigindo apenas conexão com a internet na maquininha).
+
+1. No diretório do projeto, instale o Capacitor Android (caso ainda não tenha gerado a pasta `android/`):
 
 ```bash
 npm install @capacitor/core @capacitor/android @capacitor/app

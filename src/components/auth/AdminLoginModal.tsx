@@ -1,12 +1,11 @@
 import React, { useState } from 'react';
-import { 
-  ShieldCheck, 
-  Lock, 
-  Mail, 
-  Eye, 
-  EyeOff, 
-  X, 
-  CheckCircle2, 
+import {
+  Lock,
+  Mail,
+  Eye,
+  EyeOff,
+  X,
+  CheckCircle2,
   AlertCircle,
   ArrowRight,
   UserCheck,
@@ -14,7 +13,6 @@ import {
   User
 } from 'lucide-react';
 import { supabaseService } from '../../services/supabaseService';
-import { MASTER_ADMIN_CREDENTIALS } from '../../data/initialData';
 import { SystemUser } from '../../types';
 
 interface AdminLoginModalProps {
@@ -22,13 +20,15 @@ interface AdminLoginModalProps {
   onClose: () => void;
   onSuccess?: (user?: SystemUser) => void;
   targetTabName?: string;
+  businessId?: string;
 }
 
 export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
   isOpen,
   onClose,
   onSuccess,
-  targetTabName
+  targetTabName,
+  businessId
 }) => {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -48,7 +48,7 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
     setLoading(true);
 
     try {
-      const result = await supabaseService.login(email, password);
+      const result = await supabaseService.login(email, password, businessId);
       if (result.success && result.user) {
         setLoggedInUser(result.user);
         
@@ -85,21 +85,6 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
       setError('Ocorreu um erro ao verificar suas credenciais.');
     } finally {
       setLoading(false);
-    }
-  };
-
-  const handleQuickFill = (type: 'master' | 'caixa' | 'atendente') => {
-    setError(null);
-    setWarning(null);
-    if (type === 'master') {
-      setEmail(MASTER_ADMIN_CREDENTIALS.email);
-      setPassword(MASTER_ADMIN_CREDENTIALS.password);
-    } else if (type === 'caixa') {
-      setEmail('caixa@printfood.com');
-      setPassword('caixa123');
-    } else {
-      setEmail('atendente@printfood.com');
-      setPassword('atendente123');
     }
   };
 
@@ -226,27 +211,6 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
                 tabIndex={-1}
               >
                 {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-              </button>
-            </div>
-          </div>
-
-          {/* BOTÕES DE AUTO-PREENCHIMENTO PARA TESTES / DEMO */}
-          <div className="pt-1">
-            <span className="text-[11px] font-semibold text-neutral-400 block mb-1.5">
-              Preenchimento rápido (Conta Administrador Geral):
-            </span>
-            <div className="grid grid-cols-1">
-              <button
-                type="button"
-                onClick={() => handleQuickFill('master')}
-                className="p-3 bg-neutral-950 hover:bg-neutral-800 border border-neutral-800 rounded-xl text-left transition flex flex-col group"
-                title="digitalpersonal@gmail.com"
-              >
-                <div className="flex items-center gap-2 text-xs font-bold text-orange-400 group-hover:text-orange-300">
-                  <ShieldCheck className="w-4 h-4" />
-                  <span>Administrador Geral (Clique para preencher)</span>
-                </div>
-                <span className="text-[10px] text-neutral-500 mt-0.5 font-mono">digitalpersonal@gmail.com</span>
               </button>
             </div>
           </div>

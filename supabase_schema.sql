@@ -1,6 +1,6 @@
--- Configuração do Schema do GuaraFicha no Supabase
+-- Configuração Completa do Schema do PrintFood no Supabase (Multiempresa + Stone SmartPOS)
 
--- 1. Criação das Tabelas (Multiempresa)
+-- 1. Criação / Atualização das Tabelas
 CREATE TABLE IF NOT EXISTS business (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   name TEXT NOT NULL,
@@ -65,21 +65,24 @@ CREATE TABLE IF NOT EXISTS order_items (
   total DECIMAL(10, 2) NOT NULL
 );
 
--- Atendentes / Operadores de Caixa
+-- Atendentes e Caixas com E-mail e Senha de Acesso
 CREATE TABLE IF NOT EXISTS attendants (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   business_id UUID REFERENCES business(id) ON DELETE CASCADE,
   name TEXT NOT NULL,
-  email TEXT,
-  password TEXT,
-  code TEXT NOT NULL DEFAULT '01',
-  role TEXT DEFAULT 'caixa',
+  email TEXT NOT NULL,
+  password TEXT NOT NULL DEFAULT '',
+  code TEXT DEFAULT '01',
+  role TEXT DEFAULT 'atendente',
   active BOOLEAN DEFAULT true,
   created_at TIMESTAMPTZ DEFAULT now()
 );
 
 ALTER TABLE attendants ADD COLUMN IF NOT EXISTS email TEXT;
 ALTER TABLE attendants ADD COLUMN IF NOT EXISTS password TEXT;
+ALTER TABLE attendants ADD COLUMN IF NOT EXISTS code TEXT DEFAULT '01';
+ALTER TABLE attendants ADD COLUMN IF NOT EXISTS role TEXT DEFAULT 'atendente';
+ALTER TABLE attendants ADD COLUMN IF NOT EXISTS active BOOLEAN DEFAULT true;
 
 -- Fila de Impressão Remota (Celular -> PC)
 CREATE TABLE IF NOT EXISTS print_jobs (
@@ -128,6 +131,21 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE policyname = 'Permitir acesso público a print_jobs') THEN
     CREATE POLICY "Permitir acesso público a print_jobs" ON print_jobs FOR ALL USING (true) WITH CHECK (true);
   END IF;
+END $$;
+
+-- 4. Habilitar Replicação em Tempo Real para fila de impressão (Realtime)
+ALTER TABLE print_jobs REPLICA IDENTITY FULL;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime') THEN
+    CREATE PUBLICATION supabase_realtime;
+  END IF;
+
+  ALTER PUBLICATION supabase_realtime ADD TABLE print_jobs;
+EXCEPTION
+  WHEN OTHERS THEN
+    NULL;
 END $$;
 
 NOTIFY pgrst, 'reload schema';

@@ -11,7 +11,8 @@ import { SettingsView } from './components/settings/SettingsView';
 import { RemoteJobAlert } from './components/pos/RemoteJobAlert';
 import { TicketPrintModal } from './components/pos/TicketPrintModal';
 import { AdminLoginModal } from './components/auth/AdminLoginModal';
-import { BusinessSelectView } from './components/auth/BusinessSelectView';
+import { MasterAdminPanel } from './components/admin/MasterAdminPanel';
+import { LoginView } from './components/auth/LoginView';
 import { PrintFoodLogo } from './components/common/PrintFoodLogo';
 import { SQL_SCHEMA_SCRIPT } from './data/initialData';
 import { playBeep } from './lib/sound';
@@ -28,7 +29,8 @@ export default function App() {
   const [currentTab, setCurrentTab] = useState<NavTab>('pdv');
   const [isLoading, setIsLoading] = useState(true);
 
-  // Admin authentication state
+  // Authentication & session state
+  const [currentUser, setCurrentUser] = useState(() => supabaseService.getCurrentSessionUser());
   const [adminUser, setAdminUser] = useState<AdminUser | null>(supabaseService.getCurrentAdmin());
   const [isAdminLoginModalOpen, setIsAdminLoginModalOpen] = useState(false);
   const [pendingTabAfterAuth, setPendingTabAfterAuth] = useState<NavTab | null>(null);
@@ -79,6 +81,49 @@ export default function App() {
     supabaseService.setDemoMode(false);
 
     try {
+      const sessionUser = supabaseService.getCurrentSessionUser();
+      setCurrentUser(sessionUser);
+
+      if (!sessionUser) {
+        // Verifica apenas se o schema existe no Supabase antes de exibir a tela de login
+        const { error: schemaCheckError } = await supabase.from('business').select('id').limit(1);
+        if (schemaCheckError) {
+          if (
+            schemaCheckError.code === 'PGRST205' ||
+            schemaCheckError.code === '42P01' ||
+            (schemaCheckError.message && schemaCheckError.message.includes('schema cache'))
+          ) {
+            setErrorMessage('As tabelas ainda não foram criadas no seu banco de dados Supabase (Código PGRST205).');
+          } else {
+            setErrorMessage(schemaCheckError.message || 'Erro ao conectar com o Supabase.');
+          }
+          setIsConnected(false);
+          setIsLoading(false);
+          return;
+        }
+
+        localStorage.removeItem('printfood_active_business_id');
+        setBusiness(null);
+        setShowBusinessSelector(false);
+        setIsConnected(true);
+        setIsLoading(false);
+        return;
+      }
+
+      // Garante que usuários comuns só acessem sua própria empresa vinculada
+      if (sessionUser.role !== 'admin_geral') {
+        if (!sessionUser.business_id) {
+          supabaseService.logout();
+          setCurrentUser(null);
+          setBusiness(null);
+          setShowBusinessSelector(false);
+          setIsConnected(true);
+          setIsLoading(false);
+          return;
+        }
+        supabaseService.setActiveBusinessId(sessionUser.business_id);
+      }
+
       const { data: bData, error: bError } = await supabaseService.getBusiness();
 
       if (bError) {
@@ -95,8 +140,8 @@ export default function App() {
 
       if (bData) {
         await loadBusinessCatalog(bData);
-      } else {
-        // Modo Multiempresa: lista os restaurantes cadastrados para o usuário escolher ou criar um novo
+      } else if (sessionUser.role === 'admin_geral') {
+        // Somente o Administrador Geral vê a lista multiempresa e cadastra novas lojas
         const { data: list, error: listError } = await supabaseService.listBusinesses();
         if (listError) {
           setErrorMessage(listError.message || "Não foi possível carregar os restaurantes.");
@@ -107,6 +152,13 @@ export default function App() {
         setAvailableBusinesses(list);
         setBusiness(null);
         setShowBusinessSelector(true);
+        setIsConnected(true);
+      } else {
+        // Se a loja vinculada não existir mais, encerra sessão e volta para o login
+        supabaseService.logout();
+        setCurrentUser(null);
+        setBusiness(null);
+        setShowBusinessSelector(false);
         setIsConnected(true);
       }
     } catch (err: any) {
@@ -126,6 +178,7 @@ export default function App() {
     setIsLoading(true);
     try {
       supabaseService.setActiveBusinessId(selected.id);
+      setCurrentUser(supabaseService.getCurrentSessionUser());
       setAdminUser(supabaseService.getCurrentAdmin());
       setCurrentTab('pdv');
       await loadBusinessCatalog(selected);
@@ -134,28 +187,47 @@ export default function App() {
     }
   };
 
-  const handleCreatedBusiness = async (created: Business) => {
-    setIsLoading(true);
-    try {
-      setAvailableBusinesses(prev => [...prev.filter(b => b.id !== created.id), created]);
-      setAdminUser(supabaseService.getCurrentAdmin());
-      setCurrentTab('pdv');
-      await loadBusinessCatalog(created);
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
   const handleSwitchBusiness = async () => {
+    const sessionUser = supabaseService.getCurrentSessionUser();
+    if (!sessionUser || sessionUser.role !== 'admin_geral') return;
     supabaseService.setActiveBusinessId(null);
     setBusiness(null);
     setCategories([]);
     setProducts([]);
-    setAdminUser(null);
     setCurrentTab('pdv');
     const { data: list } = await supabaseService.listBusinesses();
     setAvailableBusinesses(list);
     setShowBusinessSelector(true);
+  };
+
+  const handleLoginSuccess = async ({ user, business: loggedBiz }: { user: any; business?: Business | null }) => {
+    setIsLoading(true);
+    try {
+      setCurrentUser(user);
+      setAdminUser(supabaseService.getCurrentAdmin());
+      setCurrentTab('pdv');
+
+      if (user.role === 'admin_geral') {
+        supabaseService.setActiveBusinessId(null);
+        const { data: list } = await supabaseService.listBusinesses();
+        setAvailableBusinesses(list);
+        setBusiness(null);
+        setShowBusinessSelector(true);
+        setIsConnected(true);
+        return;
+      }
+
+      if (loggedBiz) {
+        await loadBusinessCatalog(loggedBiz);
+      } else {
+        const { data: bData } = await supabaseService.getBusiness();
+        if (bData) {
+          await loadBusinessCatalog(bData);
+        }
+      }
+    } finally {
+      setIsLoading(false);
+    }
   };
 
 
@@ -301,6 +373,7 @@ export default function App() {
   useEffect(() => {
     const handleAdminAuthChanged = () => {
       setAdminUser(supabaseService.getCurrentAdmin());
+      setCurrentUser(supabaseService.getCurrentSessionUser());
     };
     window.addEventListener('printfood:admin-auth-changed', handleAdminAuthChanged);
     return () => {
@@ -309,7 +382,7 @@ export default function App() {
   }, []);
 
   const handleSelectTab = (tab: NavTab) => {
-    // Tabs restritas que exigem login do Administrador Geral
+    // Tabs restritas que exigem login de Caixa, Gestor ou Administrador Geral
     const isRestricted = tab === 'produtos' || tab === 'admin' || tab === 'configuracoes';
     if (isRestricted && !supabaseService.isAdminAuthenticated()) {
       setPendingTabAfterAuth(tab);
@@ -322,9 +395,12 @@ export default function App() {
   const handleAdminLogout = () => {
     supabaseService.logoutAdmin();
     setAdminUser(null);
-    if (currentTab === 'produtos' || currentTab === 'admin' || currentTab === 'configuracoes') {
-      setCurrentTab('pdv');
-    }
+    setCurrentUser(null);
+    setBusiness(null);
+    setCategories([]);
+    setProducts([]);
+    setShowBusinessSelector(false);
+    setCurrentTab('pdv');
   };
 
   const handleAdminLoginSuccess = () => {
@@ -411,14 +487,24 @@ export default function App() {
     );
   }
 
-  if (showBusinessSelector || !business) {
+  if (!currentUser) {
+    return <LoginView onLoginSuccess={handleLoginSuccess} />;
+  }
+
+  if (currentUser.role === 'admin_geral' && (showBusinessSelector || !business)) {
     return (
-      <BusinessSelectView
+      <MasterAdminPanel
         businesses={availableBusinesses}
+        currentUser={currentUser}
+        onBusinessesChange={setAvailableBusinesses}
         onSelectBusiness={handleSelectBusiness}
-        onCreatedBusiness={handleCreatedBusiness}
+        onLogout={handleAdminLogout}
       />
     );
+  }
+
+  if (!business) {
+    return <LoginView onLoginSuccess={handleLoginSuccess} />;
   }
 
   return (
@@ -428,10 +514,10 @@ export default function App() {
         onSelectTab={handleSelectTab} 
         business={business} 
         adminUser={adminUser}
-        currentUser={supabaseService.getCurrentSessionUser()}
+        currentUser={currentUser}
         onOpenAdminLogin={() => setIsAdminLoginModalOpen(true)}
         onAdminLogout={handleAdminLogout}
-        onSwitchBusiness={handleSwitchBusiness}
+        onSwitchBusiness={currentUser.role === 'admin_geral' ? handleSwitchBusiness : undefined}
       />
 
       <main className="flex-1 flex flex-col">
@@ -470,7 +556,8 @@ export default function App() {
             key={business.id}
             business={business}
             onBusinessUpdate={setBusiness}
-            onSwitchBusiness={handleSwitchBusiness}
+            onSwitchBusiness={currentUser.role === 'admin_geral' ? handleSwitchBusiness : undefined}
+            onLogout={handleAdminLogout}
           />
         )}
       </main>
@@ -494,7 +581,7 @@ export default function App() {
         />
       )}
 
-      {/* MODAL DE AUTENTICAÇÃO DO ADMINISTRADOR GERAL */}
+      {/* MODAL DE AUTENTICAÇÃO PARA ÁREAS RESTRITAS */}
       <AdminLoginModal
         isOpen={isAdminLoginModalOpen}
         onClose={() => {
@@ -503,6 +590,7 @@ export default function App() {
         }}
         onSuccess={handleAdminLoginSuccess}
         targetTabName={getTabDisplayName(pendingTabAfterAuth)}
+        businessId={business.id}
       />
     </div>
   );

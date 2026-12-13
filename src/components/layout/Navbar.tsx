@@ -48,15 +48,15 @@ export const Navbar: React.FC<NavbarProps> = ({
         <div className="flex items-center gap-2 font-semibold text-neutral-200 min-w-0">
           <Store className="w-3.5 h-3.5 text-orange-500 shrink-0" />
           <span className="truncate max-w-[140px] sm:max-w-[220px]">{business?.name || 'PrintFood'}</span>
-          {onSwitchBusiness && (
+          {onSwitchBusiness && currentUser?.role === 'admin_geral' && (
             <button
               type="button"
               onClick={onSwitchBusiness}
-              className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-neutral-800 hover:bg-neutral-700 text-[10px] font-bold text-neutral-300 hover:text-orange-400 border border-neutral-700/70 transition shrink-0 cursor-pointer"
-              title="Trocar de restaurante ou cadastrar outra loja"
+              className="flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-neutral-800 hover:bg-neutral-700 text-[10px] font-bold text-orange-300 hover:text-orange-200 border border-orange-800/60 transition shrink-0 cursor-pointer"
+              title="Voltar para o Painel do Administrador (Trocar ou Cadastrar Lojas)"
             >
               <ArrowLeftRight className="w-3 h-3" />
-              <span className="hidden sm:inline">Trocar Loja</span>
+              <span className="hidden sm:inline">Lojas / Admin</span>
             </button>
           )}
         </div>
@@ -92,11 +92,11 @@ export const Navbar: React.FC<NavbarProps> = ({
               <button
                 type="button"
                 onClick={onAdminLogout}
-                className="text-neutral-400 hover:text-red-400 transition pl-1 border-l border-neutral-800 flex items-center gap-1"
-                title="Trocar de operador ou sair da sessão"
+                className="text-neutral-300 hover:text-red-400 transition pl-1.5 border-l border-neutral-800 flex items-center gap-1 font-bold cursor-pointer"
+                title="Sair da conta e voltar para a tela de login"
               >
                 <LogOut className="w-3 h-3" />
-                <span className="hidden md:inline">Sair</span>
+                <span>Sair</span>
               </button>
             </div>
           ) : (

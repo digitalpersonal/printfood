@@ -17,7 +17,6 @@ import {
   LogOut,
   Eye,
   EyeOff,
-  CheckCheck,
   Mail,
   Briefcase,
   User,
@@ -31,9 +30,9 @@ import {
   AlertTriangle,
   Phone
 } from 'lucide-react';
-import { Business, Attendant, PrinterConfig, AdminUser } from '../../types';
+import { Business, Attendant, PrinterConfig, SystemUser } from '../../types';
 import { supabaseService } from '../../services/supabaseService';
-import { SQL_SCHEMA_SCRIPT, MASTER_ADMIN_CREDENTIALS } from '../../data/initialData';
+import { SQL_SCHEMA_SCRIPT } from '../../data/initialData';
 import { playBeep } from '../../lib/sound';
 import { TicketPrintModal } from '../pos/TicketPrintModal';
 import { getDB } from '../../lib/offlineDb';
@@ -43,12 +42,14 @@ interface SettingsViewProps {
   business: Business | null;
   onBusinessUpdate?: (business: Business) => void;
   onSwitchBusiness?: () => void;
+  onLogout?: () => void;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   business,
   onBusinessUpdate,
-  onSwitchBusiness
+  onSwitchBusiness,
+  onLogout
 }) => {
   const [activeTab, setActiveTab] = useState<'printer' | 'attendants' | 'business' | 'system'>('printer');
 
@@ -66,11 +67,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [showSqlScript, setShowSqlScript] = useState(false);
   const [confirmClearData, setConfirmClearData] = useState(false);
 
-  // Admin state
-  const [adminUser, setAdminUser] = useState<AdminUser | null>(supabaseService.getCurrentAdmin());
-  const [showAdminPassword, setShowAdminPassword] = useState(false);
-  const [copiedPassword, setCopiedPassword] = useState(false);
-  const [copiedEmail, setCopiedEmail] = useState(false);
+  // Sessão atual
+  const [sessionUser, setSessionUser] = useState<SystemUser | null>(supabaseService.getCurrentSessionUser());
 
   // Printer config state
   const [printerConfig, setPrinterConfig] = useState<PrinterConfig>(supabaseService.getPrinterConfig());
@@ -113,7 +111,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [businessPhone, setBusinessPhone] = useState(business?.phone || '');
   const [businessStoneCode, setBusinessStoneCode] = useState(business?.stone_code || '');
   const [businessOwnerEmail, setBusinessOwnerEmail] = useState(business?.owner_email || '');
-  const [businessAccessPassword, setBusinessAccessPassword] = useState(business?.access_password || '');
+  const [businessAccessPassword, setBusinessAccessPassword] = useState('');
   const [showBusinessPassword, setShowBusinessPassword] = useState(false);
   const [savingBusiness, setSavingBusiness] = useState(false);
   const [copiedSql, setCopiedSql] = useState(false);
@@ -125,7 +123,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setBusinessPhone(business.phone || '');
       setBusinessStoneCode(business.stone_code || '');
       setBusinessOwnerEmail(business.owner_email || '');
-      setBusinessAccessPassword(business.access_password || '');
+      setBusinessAccessPassword('');
     }
   }, [business]);
 
@@ -143,7 +141,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setActiveAttendant(supabaseService.getActiveAttendant());
     };
     const handleAdminAuthEvent = () => {
-      setAdminUser(supabaseService.getCurrentAdmin());
+      setSessionUser(supabaseService.getCurrentSessionUser());
     };
 
     window.addEventListener('printfood:attendant-changed', handleAttendantEvent);
@@ -187,7 +185,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setAttendantForm({
       name: att.name,
       email: att.email || '',
-      password: att.password || '',
+      password: '',
       code: att.code || '01',
       role: att.role === 'caixa' ? 'caixa' : 'atendente',
       active: att.active
@@ -198,13 +196,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const handleSaveAttendant = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!business || !attendantForm.name.trim() || !attendantForm.email.trim()) return;
+    const trimmedPassword = attendantForm.password.trim();
+    if (!editingAttendant && !trimmedPassword) {
+      showFeedback('Informe uma senha de acesso para o novo operador.', 'error');
+      return;
+    }
 
     await supabaseService.saveAttendant({
       id: editingAttendant?.id,
       business_id: business.id,
       name: attendantForm.name.trim(),
       email: attendantForm.email.trim().toLowerCase(),
-      password: attendantForm.password.trim(),
+      password: trimmedPassword || editingAttendant?.password || '',
       code: attendantForm.code.trim() || '01',
       role: attendantForm.role,
       active: attendantForm.active
@@ -246,9 +249,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         phone: businessPhone.trim() || null,
         stone_code: businessStoneCode.trim() || null,
         owner_email: businessOwnerEmail.trim().toLowerCase() || null,
-        access_password: businessAccessPassword.trim() || null,
+        access_password: businessAccessPassword.trim()
+          ? businessAccessPassword.trim()
+          : (business.access_password || null),
       };
       const saved = await supabaseService.updateBusiness(updated);
+      setBusinessAccessPassword('');
       if (onBusinessUpdate) {
         onBusinessUpdate(saved);
       }
@@ -926,16 +932,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         {/* ==================================================== */}
         {activeTab === 'business' && (
           <div className="space-y-5">
-            {/* MULTIEMPRESA: TROCAR / CADASTRAR OUTRO RESTAURANTE */}
-            <div className="bg-gradient-to-r from-orange-950/35 via-neutral-900 to-neutral-900 border border-orange-800/40 rounded-3xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div>
-                <span className="text-[10px] font-black uppercase tracking-widest text-orange-400">Modo Multiempresa</span>
-                <h2 className="text-lg font-black text-white mt-0.5">{business?.name || 'Restaurante Ativo'}</h2>
-                <p className="text-xs text-neutral-400 mt-0.5">
-                  Cada restaurante possui cardápio, equipe, caixa e relatórios totalmente separados.
-                </p>
-              </div>
-              {onSwitchBusiness && (
+            {/* MULTIEMPRESA: VISÍVEL APENAS PARA O ADMINISTRADOR GERAL */}
+            {onSwitchBusiness && sessionUser?.role === 'admin_geral' && (
+              <div className="bg-gradient-to-r from-orange-950/35 via-neutral-900 to-neutral-900 border border-orange-800/40 rounded-3xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div>
+                  <span className="text-[10px] font-black uppercase tracking-widest text-orange-400">Modo Multiempresa</span>
+                  <h2 className="text-lg font-black text-white mt-0.5">{business?.name || 'Restaurante Ativo'}</h2>
+                  <p className="text-xs text-neutral-400 mt-0.5">
+                    Cada restaurante possui cardápio, equipe, caixa e relatórios totalmente separados.
+                  </p>
+                </div>
                 <button
                   type="button"
                   onClick={onSwitchBusiness}
@@ -944,8 +950,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <ArrowLeftRight className="w-4 h-4" />
                   <span>Trocar / Novo Restaurante</span>
                 </button>
-              )}
-            </div>
+              </div>
+            )}
 
             {/* FORMULÁRIO DO RESTAURANTE */}
             <form onSubmit={handleSaveBusiness} className="bg-neutral-900 border border-neutral-800 rounded-3xl p-5 sm:p-6 space-y-5">
@@ -1024,16 +1030,27 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
 
                 <div className="sm:col-span-2">
-                  <label className="text-xs font-bold text-neutral-300 flex items-center gap-1.5 mb-1">
-                    <Lock className="w-3.5 h-3.5 text-amber-400" />
-                    <span>Senha de Acesso da Loja (Protege troca de loja e acesso de gestor):</span>
-                  </label>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className="text-xs font-bold text-neutral-300 flex items-center gap-1.5">
+                      <Lock className="w-3.5 h-3.5 text-amber-400" />
+                      <span>Senha de Acesso da Loja (Login do Gestor):</span>
+                    </label>
+                    {business?.access_password && (
+                      <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-emerald-950 text-emerald-400 border border-emerald-800/60">
+                        Senha cadastrada
+                      </span>
+                    )}
+                  </div>
                   <div className="relative">
                     <input
                       type={showBusinessPassword ? 'text' : 'password'}
                       value={businessAccessPassword}
                       onChange={e => setBusinessAccessPassword(e.target.value)}
-                      placeholder="Deixe vazio para acesso livre na troca de loja"
+                      placeholder={
+                        business?.access_password
+                          ? 'Digite nova senha para alterar (ou deixe vazio para manter)'
+                          : 'Defina uma senha para acesso do gestor na tela de login'
+                      }
                       className="w-full bg-neutral-950 border border-neutral-800 rounded-xl pl-3.5 pr-10 py-2.5 text-sm text-white focus:border-orange-500 outline-none"
                     />
                     <button
@@ -1067,103 +1084,48 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         {/* ==================================================== */}
         {activeTab === 'system' && (
           <div className="space-y-5">
-            {/* SESSÃO E ADMINISTRADOR GERAL */}
-            <div className="bg-neutral-900 border border-neutral-800 rounded-3xl p-5 sm:p-6 space-y-5">
-              <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 pb-4 border-b border-neutral-800">
+            {/* SESSÃO ATUAL */}
+            <div className="bg-neutral-900 border border-neutral-800 rounded-3xl p-5 sm:p-6 space-y-4">
+              <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
                 <div className="flex items-center gap-3.5">
                   <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-orange-500 to-amber-600 flex items-center justify-center shrink-0">
                     <ShieldCheck className="w-6 h-6 text-neutral-950" />
                   </div>
                   <div>
-                    <h2 className="text-base font-black text-white">Administrador Geral do Sistema</h2>
-                    <p className="text-xs text-neutral-400">
-                      {adminUser ? `Conectado como ${adminUser.name} (${adminUser.email})` : 'Sessão administrativa desconectada'}
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h2 className="text-base font-black text-white">Sessão Atual</h2>
+                      <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-orange-950/60 border border-orange-700/50 text-orange-300">
+                        {sessionUser?.role === 'admin_geral'
+                          ? 'Administrador Geral'
+                          : sessionUser?.role === 'caixa'
+                          ? 'Gestor / Caixa da Loja'
+                          : 'Atendente'}
+                      </span>
+                    </div>
+                    <p className="text-xs text-neutral-400 mt-0.5">
+                      {sessionUser
+                        ? `${sessionUser.name} • ${sessionUser.email}`
+                        : 'Sessão encerrada'}
                     </p>
                   </div>
                 </div>
 
-                {adminUser ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      supabaseService.logoutAdmin();
-                      setAdminUser(null);
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (onLogout) {
+                      onLogout();
+                    } else {
+                      supabaseService.logout();
+                      setSessionUser(null);
                       showFeedback('Sessão encerrada.');
-                    }}
-                    className="py-2 px-4 bg-red-950/40 hover:bg-red-900/60 border border-red-800/60 text-red-300 rounded-xl font-bold text-xs flex items-center gap-2 transition"
-                  >
-                    <LogOut className="w-3.5 h-3.5" />
-                    <span>Desconectar</span>
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const res = await supabaseService.loginAdmin(
-                        MASTER_ADMIN_CREDENTIALS.email,
-                        MASTER_ADMIN_CREDENTIALS.password
-                      );
-                      if (res.success) {
-                        setAdminUser(supabaseService.getCurrentAdmin());
-                        showFeedback('Conectado como Administrador Geral.');
-                      }
-                    }}
-                    className="py-2 px-4 bg-orange-600 hover:bg-orange-500 text-white rounded-xl font-bold text-xs flex items-center gap-2 transition"
-                  >
-                    <Lock className="w-3.5 h-3.5" />
-                    <span>Conectar Master</span>
-                  </button>
-                )}
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                <div className="p-3.5 bg-neutral-950 border border-neutral-800 rounded-2xl flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="text-[11px] font-semibold text-neutral-400">E-mail Master</div>
-                    <div className="font-mono text-sm font-bold text-white truncate">{MASTER_ADMIN_CREDENTIALS.email}</div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      navigator.clipboard.writeText(MASTER_ADMIN_CREDENTIALS.email);
-                      setCopiedEmail(true);
-                      setTimeout(() => setCopiedEmail(false), 2000);
-                    }}
-                    className="p-2 bg-neutral-800 hover:bg-neutral-700 text-neutral-300 rounded-lg shrink-0"
-                    title="Copiar e-mail"
-                  >
-                    {copiedEmail ? <CheckCheck className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
-                  </button>
-                </div>
-
-                <div className="p-3.5 bg-neutral-950 border border-neutral-800 rounded-2xl flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="text-[11px] font-semibold text-neutral-400">Senha Master</div>
-                    <div className="font-mono text-sm font-bold text-orange-400">
-                      {showAdminPassword ? MASTER_ADMIN_CREDENTIALS.password : '••••••••••••'}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => setShowAdminPassword(!showAdminPassword)}
-                      className="p-2 bg-neutral-800 hover:bg-neutral-700 text-neutral-300 rounded-lg"
-                    >
-                      {showAdminPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        navigator.clipboard.writeText(MASTER_ADMIN_CREDENTIALS.password);
-                        setCopiedPassword(true);
-                        setTimeout(() => setCopiedPassword(false), 2000);
-                      }}
-                      className="p-2 bg-neutral-800 hover:bg-neutral-700 text-neutral-300 rounded-lg"
-                    >
-                      {copiedPassword ? <CheckCheck className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
-                    </button>
-                  </div>
-                </div>
+                    }
+                  }}
+                  className="py-2.5 px-4 bg-red-950/40 hover:bg-red-900/60 border border-red-800/60 text-red-300 rounded-xl font-bold text-xs flex items-center gap-2 transition"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>Sair da Conta</span>
+                </button>
               </div>
             </div>
 
@@ -1300,10 +1262,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <div className="relative">
                     <input
                       type={showAttendantPassword ? 'text' : 'password'}
-                      required
+                      required={!editingAttendant}
                       value={attendantForm.password || ''}
                       onChange={e => setAttendantForm({ ...attendantForm, password: e.target.value })}
-                      placeholder="Senha"
+                      placeholder={editingAttendant ? 'Deixe vazio para manter a atual' : 'Senha de acesso'}
                       className="w-full bg-neutral-950 border border-neutral-800 rounded-xl pl-3.5 pr-10 py-2.5 text-sm text-white focus:border-orange-500 outline-none font-mono"
                     />
                     <button
