@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { supabase } from '../../lib/supabase';
 import { supabaseService } from '../../services/supabaseService';
 import { Order, Business, OrderStatus } from '../../types';
-import { Bell, CheckCircle, Tv, LayoutDashboard, Volume2, VolumeX } from 'lucide-react';
+import { Bell, CheckCircle, Tv, LayoutDashboard, Volume2, VolumeX, Search, X } from 'lucide-react';
 import { playBeep } from '../../lib/sound';
 
 interface PickupBoardViewProps {
@@ -15,6 +15,7 @@ export const PickupBoardView: React.FC<PickupBoardViewProps> = ({ business }) =>
   const [lastCalledTicket, setLastCalledTicket] = useState<string | null>(null);
   const [showCallAlert, setShowCallAlert] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState(true);
+  const [searchTerm, setSearchTerm] = useState('');
 
   // Trigger sound/voice call for ready ticket
   const triggerTicketCall = (ticketNumber: string) => {
@@ -54,15 +55,14 @@ export const PickupBoardView: React.FC<PickupBoardViewProps> = ({ business }) =>
       setOrders(data.filter(o => o.order_status !== 'entregue' && o.order_status !== 'cancelado'));
     });
 
-    // Local events listener for demo / fallback mode
+    // Local events listener for demo / fallback mode (isolado por business.id)
     const handleLocalOrderCreated = (e: Event) => {
       const customEv = e as CustomEvent<Order>;
-      if (customEv.detail) {
+      if (customEv.detail && customEv.detail.business_id === business.id) {
         if (soundEnabled && viewMode === 'kds') {
           playBeep();
         }
         setOrders(prev => {
-          // Prevent duplicates
           if (prev.some(o => o.id === customEv.detail.id)) return prev;
           return [customEv.detail, ...prev];
         });
@@ -92,36 +92,42 @@ export const PickupBoardView: React.FC<PickupBoardViewProps> = ({ business }) =>
     window.addEventListener('printfood:order-created', handleLocalOrderCreated);
     window.addEventListener('printfood:order-updated', handleLocalOrderUpdated);
 
-    // Realtime subscription (Supabase)
+    // Realtime subscription (Supabase filtrado por business_id para isolamento multiempresa)
     let channel: any = null;
     if (supabase && typeof supabase.channel === 'function') {
       try {
         channel = supabase
-          .channel('public:orders')
-          .on('postgres_changes', { event: '*', schema: 'public', table: 'orders' }, (payload: any) => {
-            const newOrder = payload.new as Order;
-            if (payload.eventType === 'INSERT') {
-              if (soundEnabled && viewMode === 'kds') {
-                playBeep();
-              }
-              setOrders(prev => {
-                if (prev.some(o => o.id === newOrder.id)) return prev;
-                return [newOrder, ...prev];
-              });
-            } else if (payload.eventType === 'UPDATE') {
-              if (newOrder.order_status === 'entregue' || newOrder.order_status === 'cancelado') {
-                setOrders(prev => prev.filter(o => o.id !== newOrder.id));
-              } else {
+          .channel(`public:orders:${business.id}`)
+          .on(
+            'postgres_changes',
+            { event: '*', schema: 'public', table: 'orders', filter: `business_id=eq.${business.id}` },
+            (payload: any) => {
+              const newOrder = payload.new as Order;
+              if (!newOrder || newOrder.business_id !== business.id) return;
+
+              if (payload.eventType === 'INSERT') {
+                if (soundEnabled && viewMode === 'kds') {
+                  playBeep();
+                }
                 setOrders(prev => {
-                  const oldOrder = prev.find(o => o.id === newOrder.id);
-                  if (oldOrder && oldOrder.order_status !== 'pronto' && newOrder.order_status === 'pronto') {
-                    triggerTicketCall(newOrder.ticket_number);
-                  }
-                  return prev.map(o => o.id === newOrder.id ? newOrder : o);
+                  if (prev.some(o => o.id === newOrder.id)) return prev;
+                  return [newOrder, ...prev];
                 });
+              } else if (payload.eventType === 'UPDATE') {
+                if (newOrder.order_status === 'entregue' || newOrder.order_status === 'cancelado') {
+                  setOrders(prev => prev.filter(o => o.id !== newOrder.id));
+                } else {
+                  setOrders(prev => {
+                    const oldOrder = prev.find(o => o.id === newOrder.id);
+                    if (oldOrder && oldOrder.order_status !== 'pronto' && newOrder.order_status === 'pronto') {
+                      triggerTicketCall(newOrder.ticket_number);
+                    }
+                    return prev.map(o => o.id === newOrder.id ? newOrder : o);
+                  });
+                }
               }
             }
-          })
+          )
           .subscribe();
       } catch (err) {
         console.warn('Realtime subscription not active:', err);
@@ -152,15 +158,24 @@ export const PickupBoardView: React.FC<PickupBoardViewProps> = ({ business }) =>
     }
   };
 
-  const pending = orders.filter(o => o.order_status === 'pago');
-  const preparing = orders.filter(o => o.order_status === 'preparando');
-  const ready = orders.filter(o => o.order_status === 'pronto');
+  const filteredOrders = orders.filter(o => {
+    const q = searchTerm.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      o.ticket_number.toLowerCase().includes(q) ||
+      (o.customer_name && o.customer_name.toLowerCase().includes(q))
+    );
+  });
+
+  const pending = filteredOrders.filter(o => o.order_status === 'pago');
+  const preparing = filteredOrders.filter(o => o.order_status === 'preparando');
+  const ready = filteredOrders.filter(o => o.order_status === 'pronto');
 
   return (
     <div className="flex-1 flex flex-col bg-neutral-950 overflow-hidden relative">
       
       {/* SELECTION BAR / CONTROL HEADER */}
-      <div className="px-6 py-3 bg-neutral-900 border-b border-neutral-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0">
+      <div className="px-4 sm:px-6 py-3 bg-neutral-900 border-b border-neutral-800 flex flex-col lg:flex-row lg:items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-3">
           <div className="p-2 bg-orange-600/10 text-orange-500 rounded-xl">
             {viewMode === 'kds' ? <LayoutDashboard className="w-5 h-5" /> : <Tv className="w-5 h-5 animate-pulse" />}
@@ -171,13 +186,35 @@ export const PickupBoardView: React.FC<PickupBoardViewProps> = ({ business }) =>
             </h1>
             <p className="text-xs text-neutral-400">
               {viewMode === 'kds' 
-                ? 'Painel operacional para mover pedidos e chamar clientes' 
+                ? 'Toque para avançar pedidos e chamar clientes' 
                 : 'Exibição em tempo real para TV instalada no salão'}
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          {viewMode === 'kds' && (
+            <div className="relative flex-1 sm:w-52 sm:flex-none">
+              <Search className="w-3.5 h-3.5 text-neutral-500 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={searchTerm}
+                onChange={e => setSearchTerm(e.target.value)}
+                placeholder="Buscar senha ou nome..."
+                className="w-full bg-neutral-950 border border-neutral-800 rounded-xl pl-8 pr-7 py-2 text-xs text-white focus:border-orange-500 outline-none"
+              />
+              {searchTerm && (
+                <button
+                  type="button"
+                  onClick={() => setSearchTerm('')}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-neutral-500 hover:text-white"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          )}
+
           {/* Audio toggle */}
           <button
             onClick={() => setSoundEnabled(!soundEnabled)}
@@ -307,21 +344,21 @@ export const PickupBoardView: React.FC<PickupBoardViewProps> = ({ business }) =>
                       <div className="flex items-center justify-between mb-2">
                         <span className="text-3xl font-black font-mono text-emerald-400">#{o.ticket_number}</span>
                         <div className="flex gap-1.5">
-                          {/* Recall button */}
                           <button 
                             onClick={() => triggerTicketCall(o.ticket_number)}
-                            className="w-10 h-10 bg-emerald-800 hover:bg-emerald-700 text-white rounded-lg flex items-center justify-center transition active:scale-95"
+                            className="px-3 py-2 bg-emerald-800 hover:bg-emerald-700 text-white rounded-xl flex items-center justify-center gap-1 text-xs font-bold transition active:scale-95"
                             title="Re-chamar Senha"
                           >
-                            <Bell className="w-5 h-5" />
+                            <Bell className="w-4 h-4" />
+                            <span className="hidden sm:inline">Chamar</span>
                           </button>
-                          {/* Deliver button */}
                           <button 
                             onClick={() => updateStatus(o.id, 'entregue')}
-                            className="w-10 h-10 bg-emerald-550 hover:bg-emerald-500 text-white rounded-lg flex items-center justify-center transition active:scale-95"
+                            className="px-3 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl flex items-center justify-center gap-1 text-xs font-black transition active:scale-95"
                             title="Entregar Pedido"
                           >
-                            <CheckCircle className="w-5 h-5" />
+                            <CheckCircle className="w-4 h-4" />
+                            <span>Entregar</span>
                           </button>
                         </div>
                       </div>

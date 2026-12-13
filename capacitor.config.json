@@ -1,0 +1,11 @@
+{
+  "appId": "com.printfood.pdv",
+  "appName": "PrintFood",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "allowMixedContent": true
+  }
+}

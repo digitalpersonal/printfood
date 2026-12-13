@@ -2,7 +2,6 @@ import React from 'react';
 import { 
   Store, 
   ShoppingBag, 
-  Clock, 
   BarChart3, 
   Sliders, 
   UtensilsCrossed, 
@@ -10,12 +9,13 @@ import {
   Lock, 
   LogOut,
   Briefcase,
-  User
+  User,
+  ArrowLeftRight
 } from 'lucide-react';
 import { Business, AdminUser, SystemUser } from '../../types';
 import { PrintFoodLogo } from '../common/PrintFoodLogo';
 
-export type NavTab = 'pdv' | 'retirada' | 'produtos' | 'admin' | 'configuracoes';
+export type NavTab = 'pdv' | 'produtos' | 'admin' | 'configuracoes';
 
 interface NavbarProps {
   currentTab: NavTab;
@@ -25,6 +25,7 @@ interface NavbarProps {
   currentUser?: SystemUser | null;
   onOpenAdminLogin: () => void;
   onAdminLogout: () => void;
+  onSwitchBusiness?: () => void;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({ 
@@ -34,7 +35,8 @@ export const Navbar: React.FC<NavbarProps> = ({
   adminUser,
   currentUser,
   onOpenAdminLogin,
-  onAdminLogout
+  onAdminLogout,
+  onSwitchBusiness
 }) => {
   // Usuário é admin se for Admin Geral ou Caixa (pois caixas são administradores)
   const isAuthorizedAdmin = currentUser?.role === 'admin_geral' || currentUser?.role === 'caixa' || !!adminUser;
@@ -42,38 +44,48 @@ export const Navbar: React.FC<NavbarProps> = ({
   return (
     <header className="bg-neutral-900 border-b border-neutral-800 select-none shadow-md">
       {/* STATUS BAR */}
-      <div className="max-w-7xl mx-auto px-4 py-1.5 flex items-center justify-between text-xs border-b border-neutral-800/60 text-neutral-400">
-        <div className="flex items-center gap-2 font-semibold text-neutral-200">
-          <Store className="w-3.5 h-3.5 text-orange-500" />
-          <span className="truncate max-w-[200px]">{business?.name || 'PrintFood'}</span>
+      <div className="max-w-7xl mx-auto px-3 sm:px-4 py-1.5 flex items-center justify-between gap-2 text-xs border-b border-neutral-800/60 text-neutral-400">
+        <div className="flex items-center gap-2 font-semibold text-neutral-200 min-w-0">
+          <Store className="w-3.5 h-3.5 text-orange-500 shrink-0" />
+          <span className="truncate max-w-[140px] sm:max-w-[220px]">{business?.name || 'PrintFood'}</span>
+          {onSwitchBusiness && (
+            <button
+              type="button"
+              onClick={onSwitchBusiness}
+              className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-neutral-800 hover:bg-neutral-700 text-[10px] font-bold text-neutral-300 hover:text-orange-400 border border-neutral-700/70 transition shrink-0 cursor-pointer"
+              title="Trocar de restaurante ou cadastrar outra loja"
+            >
+              <ArrowLeftRight className="w-3 h-3" />
+              <span className="hidden sm:inline">Trocar Loja</span>
+            </button>
+          )}
         </div>
 
         {/* USUÁRIO ATUAL / STATUS / AÇÃO DE LOGIN */}
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
           {currentUser ? (
             <div className="flex items-center gap-2 bg-neutral-950/80 border border-neutral-800 px-2.5 py-0.5 rounded-full text-[11px]">
               {currentUser.role === 'admin_geral' && (
                 <div className="flex items-center gap-1.5 text-orange-400 font-bold">
                   <ShieldCheck className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Admin Geral:</span>
-                  <span className="text-white font-mono">{currentUser.email}</span>
+                  <span className="hidden sm:inline">Admin:</span>
+                  <span className="text-white font-mono truncate max-w-[110px] sm:max-w-none">{currentUser.email}</span>
                 </div>
               )}
 
               {currentUser.role === 'caixa' && (
                 <div className="flex items-center gap-1.5 text-amber-400 font-bold">
                   <Briefcase className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Caixa (Admin):</span>
-                  <span className="text-white font-semibold">{currentUser.name}</span>
+                  <span className="hidden sm:inline">Caixa:</span>
+                  <span className="text-white font-semibold truncate max-w-[100px] sm:max-w-none">{currentUser.name}</span>
                 </div>
               )}
 
               {currentUser.role === 'atendente' && (
                 <div className="flex items-center gap-1.5 text-blue-400 font-bold">
                   <User className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Atendente PDV:</span>
-                  <span className="text-white font-semibold">{currentUser.name}</span>
-                  <span className="text-[10px] bg-blue-950 text-blue-300 px-1.5 py-0.2 rounded hidden md:inline">Apenas Vendas</span>
+                  <span className="hidden sm:inline">Atendente:</span>
+                  <span className="text-white font-semibold truncate max-w-[100px] sm:max-w-none">{currentUser.name}</span>
                 </div>
               )}
 
@@ -84,7 +96,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 title="Trocar de operador ou sair da sessão"
               >
                 <LogOut className="w-3 h-3" />
-                <span className="hidden md:inline">Sair / Trocar</span>
+                <span className="hidden md:inline">Sair</span>
               </button>
             </div>
           ) : (
@@ -92,16 +104,17 @@ export const Navbar: React.FC<NavbarProps> = ({
               type="button"
               onClick={onOpenAdminLogin}
               className="flex items-center gap-1.5 text-neutral-300 hover:text-orange-400 font-semibold bg-neutral-800 hover:bg-neutral-750 px-2.5 py-0.5 rounded-full border border-neutral-700/60 transition text-[11px]"
-              title="Acessar com e-mail e senha de Atendente, Caixa ou Administrador Geral"
+              title="Acessar com e-mail e senha de Atendente, Caixa ou Administrador"
             >
               <Lock className="w-3 h-3 text-orange-500" />
-              <span>Login Atendente / Caixa / Admin</span>
+              <span className="sm:hidden">Entrar</span>
+              <span className="hidden sm:inline">Login Atendente / Caixa / Admin</span>
             </button>
           )}
 
-          <div className="hidden sm:flex items-center gap-1.5 text-emerald-400 font-semibold bg-emerald-950/30 px-2 py-0.5 rounded-full border border-emerald-900/50">
+          <div className="hidden md:flex items-center gap-1.5 text-emerald-400 font-semibold bg-emerald-950/30 px-2 py-0.5 rounded-full border border-emerald-900/50">
             <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-            Sistema Operacional
+            Online
           </div>
         </div>
       </div>
@@ -117,26 +130,14 @@ export const Navbar: React.FC<NavbarProps> = ({
         <nav className="flex items-center gap-2 shrink-0">
           <button
             onClick={() => onSelectTab('pdv')}
-            className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-sm font-bold transition ${
+            className={`flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-sm font-bold transition ${
               currentTab === 'pdv'
                 ? 'bg-orange-600 text-white shadow-md'
                 : 'bg-neutral-800/80 text-neutral-300 hover:bg-neutral-800 hover:text-white'
             }`}
           >
             <ShoppingBag className="w-4 h-4" />
-            <span>Vendas (PDV)</span>
-          </button>
-
-          <button
-            onClick={() => onSelectTab('retirada')}
-            className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-sm font-bold transition ${
-              currentTab === 'retirada'
-                ? 'bg-orange-600 text-white shadow-md'
-                : 'bg-neutral-800/80 text-neutral-300 hover:bg-neutral-800 hover:text-white'
-            }`}
-          >
-            <Clock className="w-4 h-4" />
-            <span>Retirada</span>
+            <span>Fazer Pedido (PDV)</span>
           </button>
 
           <button

@@ -5,13 +5,13 @@ import { AlertCircle, Loader2, Copy, Check, RefreshCw } from 'lucide-react';
 import { Business, Category, Product, PrintJob, Order, AdminUser } from './types';
 import { Navbar, NavTab } from './components/layout/Navbar';
 import { POSView } from './components/pos/POSView';
-import { PickupBoardView } from './components/pickup/PickupBoardView';
 import { AdminView } from './components/admin/AdminView';
 import { ProductsView } from './components/products/ProductsView';
 import { SettingsView } from './components/settings/SettingsView';
 import { RemoteJobAlert } from './components/pos/RemoteJobAlert';
 import { TicketPrintModal } from './components/pos/TicketPrintModal';
 import { AdminLoginModal } from './components/auth/AdminLoginModal';
+import { BusinessSelectView } from './components/auth/BusinessSelectView';
 import { PrintFoodLogo } from './components/common/PrintFoodLogo';
 import { SQL_SCHEMA_SCRIPT } from './data/initialData';
 import { playBeep } from './lib/sound';
@@ -21,6 +21,8 @@ export default function App() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [copiedSql, setCopiedSql] = useState(false);
   const [business, setBusiness] = useState<Business | null>(null);
+  const [availableBusinesses, setAvailableBusinesses] = useState<Business[]>([]);
+  const [showBusinessSelector, setShowBusinessSelector] = useState(false);
   const [categories, setCategories] = useState<Category[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [currentTab, setCurrentTab] = useState<NavTab>('pdv');
@@ -38,6 +40,18 @@ export default function App() {
     items: { name: string; quantity: number; unitPrice: number; total: number; categoryName?: string }[];
     autoPrint?: boolean;
   } | null>(null);
+
+  const loadBusinessCatalog = async (selected: Business) => {
+    setBusiness(selected);
+    const [cats, prods] = await Promise.all([
+      supabaseService.getCategories(selected.id),
+      supabaseService.getProducts(selected.id)
+    ]);
+    setCategories(cats);
+    setProducts(prods);
+    setShowBusinessSelector(false);
+    setIsConnected(true);
+  };
 
   const initData = async () => {
     setIsLoading(true);
@@ -69,7 +83,6 @@ export default function App() {
 
       if (bError) {
         console.warn('Erro ao consultar Supabase:', bError);
-        // Verificar se é erro de tabela inexistente (PGRST205 ou 42P01)
         if (bError.code === 'PGRST205' || bError.code === '42P01' || (bError.message && bError.message.includes('schema cache'))) {
           setErrorMessage("As tabelas ainda não foram criadas no seu banco de dados Supabase (Código PGRST205).");
         } else {
@@ -80,30 +93,21 @@ export default function App() {
         return;
       }
 
-      let activeBusiness = bData;
-      if (!activeBusiness) {
-        const { data: seeded, error: sError } = await supabaseService.seedInitialData();
-        if (sError) {
-          console.warn('Erro ao popular dados iniciais:', sError);
-          setErrorMessage(sError.message || "Não foi possível criar os dados iniciais.");
+      if (bData) {
+        await loadBusinessCatalog(bData);
+      } else {
+        // Modo Multiempresa: lista os restaurantes cadastrados para o usuário escolher ou criar um novo
+        const { data: list, error: listError } = await supabaseService.listBusinesses();
+        if (listError) {
+          setErrorMessage(listError.message || "Não foi possível carregar os restaurantes.");
           setIsConnected(false);
           setIsLoading(false);
           return;
         }
-        activeBusiness = seeded;
-      }
-
-      if (activeBusiness) {
-        setBusiness(activeBusiness);
-        const [cats, prods] = await Promise.all([
-          supabaseService.getCategories(activeBusiness.id),
-          supabaseService.getProducts(activeBusiness.id)
-        ]);
-        setCategories(cats);
-        setProducts(prods);
+        setAvailableBusinesses(list);
+        setBusiness(null);
+        setShowBusinessSelector(true);
         setIsConnected(true);
-      } else {
-        setIsConnected(false);
       }
     } catch (err: any) {
       console.error('Falha geral na inicialização:', err);
@@ -117,6 +121,42 @@ export default function App() {
   useEffect(() => {
     initData();
   }, []);
+
+  const handleSelectBusiness = async (selected: Business) => {
+    setIsLoading(true);
+    try {
+      supabaseService.setActiveBusinessId(selected.id);
+      setAdminUser(supabaseService.getCurrentAdmin());
+      setCurrentTab('pdv');
+      await loadBusinessCatalog(selected);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleCreatedBusiness = async (created: Business) => {
+    setIsLoading(true);
+    try {
+      setAvailableBusinesses(prev => [...prev.filter(b => b.id !== created.id), created]);
+      setAdminUser(supabaseService.getCurrentAdmin());
+      setCurrentTab('pdv');
+      await loadBusinessCatalog(created);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleSwitchBusiness = async () => {
+    supabaseService.setActiveBusinessId(null);
+    setBusiness(null);
+    setCategories([]);
+    setProducts([]);
+    setAdminUser(null);
+    setCurrentTab('pdv');
+    const { data: list } = await supabaseService.listBusinesses();
+    setAvailableBusinesses(list);
+    setShowBusinessSelector(true);
+  };
 
 
 
@@ -156,8 +196,8 @@ export default function App() {
 
     const checkPendingJobs = async () => {
       const config = supabaseService.getPrinterConfig();
-      // Não processar jobs remotos se este aparelho for um terminal móvel de envio
-      if (config.targetMode === 'mobile_send_to_pc') return;
+      // Não processar jobs remotos se este aparelho for um terminal móvel ou maquininha Stone
+      if (config.targetMode === 'mobile_send_to_pc' || config.targetMode === 'stone_smartpos') return;
 
       const jobs = await supabaseService.getPrintJobs(business.id);
       const pending = jobs.find(j => j.status === 'pending');
@@ -175,7 +215,7 @@ export default function App() {
     const handleJobEvent = (e: any) => {
       const job = e.detail as PrintJob;
       const config = supabaseService.getPrinterConfig();
-      if (config.targetMode === 'mobile_send_to_pc') return;
+      if (config.targetMode === 'mobile_send_to_pc' || config.targetMode === 'stone_smartpos') return;
 
       if (job) {
         playBeep();
@@ -371,6 +411,16 @@ export default function App() {
     );
   }
 
+  if (showBusinessSelector || !business) {
+    return (
+      <BusinessSelectView
+        businesses={availableBusinesses}
+        onSelectBusiness={handleSelectBusiness}
+        onCreatedBusiness={handleCreatedBusiness}
+      />
+    );
+  }
+
   return (
     <div className="min-h-screen bg-neutral-950 text-neutral-100 flex flex-col font-['Plus_Jakarta_Sans',sans-serif]">
       <Navbar 
@@ -378,15 +428,16 @@ export default function App() {
         onSelectTab={handleSelectTab} 
         business={business} 
         adminUser={adminUser}
+        currentUser={supabaseService.getCurrentSessionUser()}
         onOpenAdminLogin={() => setIsAdminLoginModalOpen(true)}
         onAdminLogout={handleAdminLogout}
+        onSwitchBusiness={handleSwitchBusiness}
       />
 
-
-      
       <main className="flex-1 flex flex-col">
         {currentTab === 'pdv' && (
           <POSView 
+            key={business.id}
             business={business} 
             categories={categories} 
             products={products} 
@@ -394,12 +445,11 @@ export default function App() {
           />
         )}
         
-        {currentTab === 'retirada' && (
-          <PickupBoardView business={business} />
-        )}
+
 
         {currentTab === 'produtos' && (
           <ProductsView
+            key={business.id}
             business={business}
             categories={categories}
             products={products}
@@ -409,13 +459,19 @@ export default function App() {
 
         {currentTab === 'admin' && (
           <AdminView 
+            key={business.id}
             business={business} 
             onNavigateToProducts={() => setCurrentTab('produtos')}
           />
         )}
 
         {currentTab === 'configuracoes' && (
-          <SettingsView business={business} onBusinessUpdate={setBusiness} />
+          <SettingsView
+            key={business.id}
+            business={business}
+            onBusinessUpdate={setBusiness}
+            onSwitchBusiness={handleSwitchBusiness}
+          />
         )}
       </main>
 

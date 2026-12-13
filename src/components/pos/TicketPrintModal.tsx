@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Printer, X, ArrowRight, Send, Smartphone, Check, CheckCircle2, RefreshCw } from 'lucide-react';
+import { Printer, X, ArrowRight, Send, Smartphone, Check, CheckCircle2, RefreshCw, CreditCard } from 'lucide-react';
 import { Order, Business, PrinterConfig } from '../../types';
 import { supabaseService } from '../../services/supabaseService';
 import { connectWebUsbPrinter, printViaWebUsb } from '../../lib/webUsbPrinter';
+import { printTicketOnStone } from '../../lib/stoneSmartPos';
 
 interface TicketPrintModalProps {
   isOpen: boolean;
@@ -29,10 +30,14 @@ export const TicketPrintModal: React.FC<TicketPrintModalProps> = ({
 
   const config: PrinterConfig = supabaseService.getPrinterConfig();
   const activeAttendant = supabaseService.getActiveAttendant();
-  // Se for um atendente cadastrado (ou estiver no modo mobile_send_to_pc), envia direto para o PC
-  const isMobileSendToPc = config.targetMode === 'mobile_send_to_pc' || (activeAttendant && activeAttendant.role === 'atendente');
+  const isStoneSmartPos = config.targetMode === 'stone_smartpos';
+  const isStoneInternalPrinter = isStoneSmartPos && config.stonePrintTarget !== 'pc_spooler';
+  // Se for um atendente cadastrado (ou estiver no modo mobile_send_to_pc), ou Stone configurado para imprimir no PC
+  const isMobileSendToPc =
+    (!isStoneSmartPos && (config.targetMode === 'mobile_send_to_pc' || (activeAttendant && activeAttendant.role === 'atendente'))) ||
+    (isStoneSmartPos && config.stonePrintTarget === 'pc_spooler');
   const copies = config.printCopies || 1;
-  const is58mm = config.paperWidth === '58mm';
+  const is58mm = isStoneInternalPrinter || config.paperWidth === '58mm';
 
   useEffect(() => {
     if (isOpen) {
@@ -41,7 +46,10 @@ export const TicketPrintModal: React.FC<TicketPrintModalProps> = ({
       setPrintSuccessMsg(null);
       if (autoPrint) {
         // Auto trigger print without operator intervention
-        setTimeout(() => handlePrint(), 500);
+        const timer = setTimeout(() => {
+          handlePrint();
+        }, 450);
+        return () => clearTimeout(timer);
       }
     }
   }, [isOpen, order?.id, autoPrint]);
@@ -49,7 +57,7 @@ export const TicketPrintModal: React.FC<TicketPrintModalProps> = ({
   const handlePrint = async () => {
     if (!order) return;
     
-    // Se NÃO for impressão automática e for um terminal móvel, envia para o PC remoto
+    // Se NÃO for impressão automática do spooler e for terminal móvel (ou Stone enviando para PC)
     if (!autoPrint && isMobileSendToPc) {
       setIsSendingRemote(true);
       try {
@@ -72,6 +80,15 @@ export const TicketPrintModal: React.FC<TicketPrintModalProps> = ({
       } finally {
         setIsSendingRemote(false);
       }
+    } else if (isStoneInternalPrinter) {
+      try {
+        printTicketOnStone(order, items, business, config);
+        setPrintSuccessMsg('✅ Ficha enviada para a bobina da Maquininha Stone!');
+      } catch (err: any) {
+        console.error('Erro ao acionar impressora Stone:', err);
+        setPrintSuccessMsg('Não foi possível abrir o app de impressão Stone. Tentando impressão padrão...');
+        window.print();
+      }
     } else if (config.printerType === 'escpos_usb' && config.usbPrinterVendorId) {
       try {
         setPrintSuccessMsg('Enviando via USB...');
@@ -93,7 +110,7 @@ export const TicketPrintModal: React.FC<TicketPrintModalProps> = ({
       window.print();
     }
     
-    if (autoPrint) {
+    if (autoPrint && !isStoneInternalPrinter) {
       setTimeout(() => {
         setPrintSuccessMsg(null);
         onClose();
@@ -303,7 +320,17 @@ export const TicketPrintModal: React.FC<TicketPrintModalProps> = ({
           </button>
         </div>
 
-        {/* STATUS DE DISPARO REMOTO (CELULAR -> PC) */}
+        {/* STATUS DE DISPARO REMOTO (CELULAR -> PC) OU STONE */}
+        {isStoneInternalPrinter && (
+          <div className="border-b px-5 py-3 flex items-center gap-3 text-xs font-semibold bg-emerald-950/70 border-emerald-800 text-emerald-300">
+            <CreditCard className="w-5 h-5 text-emerald-400 shrink-0" />
+            <div>
+              <span className="font-bold text-white block text-sm">Maquininha Stone (Impressão Interna 58mm)</span>
+              <span>Clique abaixo para imprimir diretamente na bobina térmica da Stone.</span>
+            </div>
+          </div>
+        )}
+
         {isMobileSendToPc && (
           <div className={`border-b px-5 py-3 flex items-center gap-3 text-xs font-semibold transition-all ${
             hasSentRemote
@@ -379,10 +406,14 @@ export const TicketPrintModal: React.FC<TicketPrintModalProps> = ({
               <button
                 type="button"
                 onClick={handlePrint}
-                className="flex-1 py-3.5 px-4 bg-orange-600 hover:bg-orange-500 text-white rounded-2xl font-black text-sm flex items-center justify-center gap-2 transition shadow-lg shadow-orange-950/50"
+                className={`flex-1 py-3.5 px-4 text-white rounded-2xl font-black text-sm flex items-center justify-center gap-2 transition shadow-lg ${
+                  isStoneInternalPrinter
+                    ? 'bg-emerald-600 hover:bg-emerald-500 shadow-emerald-950/50'
+                    : 'bg-orange-600 hover:bg-orange-500 shadow-orange-950/50'
+                }`}
               >
                 <Printer className="w-5 h-5" />
-                <span>Imprimir Ficha</span>
+                <span>{isStoneInternalPrinter ? 'Imprimir na Bobina Stone' : 'Imprimir Ficha'}</span>
               </button>
             )}
             
@@ -396,14 +427,14 @@ export const TicketPrintModal: React.FC<TicketPrintModalProps> = ({
             </button>
           </div>
 
-          {isMobileSendToPc && (
+          {(isMobileSendToPc || isStoneInternalPrinter) && (
             <div className="text-center pt-1">
               <button
                 type="button"
                 onClick={() => window.print()}
                 className="text-[11px] text-neutral-400 hover:text-neutral-200 underline cursor-pointer"
               >
-                Ou imprimir diretamente neste celular
+                Ou imprimir pelo navegador do aparelho
               </button>
             </div>
           )}

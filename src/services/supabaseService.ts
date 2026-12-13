@@ -12,6 +12,65 @@ const LOCAL_PRINT_JOBS_KEY = 'printfood_local_print_jobs';
 const LOCAL_PRODUCTS_KEY = 'printfood_local_products';
 const LOCAL_CATEGORIES_KEY = 'printfood_local_categories';
 const LOCAL_ADMIN_AUTH_KEY = 'printfood_admin_auth';
+const ACTIVE_BUSINESS_ID_KEY = 'printfood_active_business_id';
+const BUSINESS_META_KEY = 'printfood_business_meta';
+const ORDER_STONE_META_KEY = 'printfood_order_stone_meta';
+
+function saveOrderStoneMeta(
+  orderId: string,
+  meta: { stone_atk?: string | null; stone_brand?: string | null; stone_auth_code?: string | null }
+) {
+  if (!meta.stone_atk && !meta.stone_brand && !meta.stone_auth_code) return;
+  try {
+    const all = JSON.parse(localStorage.getItem(ORDER_STONE_META_KEY) || '{}');
+    all[orderId] = { ...(all[orderId] || {}), ...meta };
+    localStorage.setItem(ORDER_STONE_META_KEY, JSON.stringify(all));
+  } catch {
+    // ignore
+  }
+}
+
+function mergeOrderStoneMeta(o: Order): Order {
+  try {
+    const all = JSON.parse(localStorage.getItem(ORDER_STONE_META_KEY) || '{}');
+    const local = all[o.id];
+    if (!local) return o;
+    return {
+      ...o,
+      stone_atk: o.stone_atk ?? local.stone_atk ?? null,
+      stone_brand: o.stone_brand ?? local.stone_brand ?? null,
+      stone_auth_code: o.stone_auth_code ?? local.stone_auth_code ?? null,
+    };
+  } catch {
+    return o;
+  }
+}
+
+function saveBusinessMeta(id: string, meta: { owner_email?: string | null; access_password?: string | null; stone_code?: string | null }) {
+  try {
+    const all = JSON.parse(localStorage.getItem(BUSINESS_META_KEY) || '{}');
+    all[id] = { ...(all[id] || {}), ...meta };
+    localStorage.setItem(BUSINESS_META_KEY, JSON.stringify(all));
+  } catch {
+    // ignore
+  }
+}
+
+function mergeBusinessMeta(b: Business): Business {
+  try {
+    const all = JSON.parse(localStorage.getItem(BUSINESS_META_KEY) || '{}');
+    const local = all[b.id];
+    if (!local) return b;
+    return {
+      ...b,
+      owner_email: b.owner_email ?? local.owner_email ?? null,
+      access_password: b.access_password ?? local.access_password ?? null,
+      stone_code: b.stone_code ?? local.stone_code ?? null,
+    };
+  } catch {
+    return b;
+  }
+}
 
 async function saveLocalOrderUnified(newOrder: Order) {
   try {
@@ -33,7 +92,7 @@ async function saveLocalOrderUnified(newOrder: Order) {
   }
 }
 
-async function getLocalOrdersUnified(): Promise<Order[]> {
+async function getLocalOrdersUnified(businessId?: string): Promise<Order[]> {
   let orders: Order[] = [];
   try {
     orders = await getOrdersOffline();
@@ -50,7 +109,8 @@ async function getLocalOrdersUnified(): Promise<Order[]> {
       console.warn('LocalStorage read failed:', e);
     }
   }
-  return orders || [];
+  const list = orders || [];
+  return businessId ? list.filter(o => o.business_id === businessId) : list;
 }
 
 export const supabaseService = {
@@ -61,6 +121,49 @@ export const supabaseService = {
     this.isDemoMode = enabled;
   },
 
+  getActiveBusinessId(): string | null {
+    return localStorage.getItem(ACTIVE_BUSINESS_ID_KEY);
+  },
+
+  setActiveBusinessId(businessId: string | null) {
+    const currentId = localStorage.getItem(ACTIVE_BUSINESS_ID_KEY);
+    if (businessId) {
+      localStorage.setItem(ACTIVE_BUSINESS_ID_KEY, businessId);
+    } else {
+      localStorage.removeItem(ACTIVE_BUSINESS_ID_KEY);
+    }
+    // Ao trocar de empresa, limpa carrinho, atendente e sessão local anterior para evitar vazamento entre lojas
+    if (currentId !== businessId) {
+      localStorage.removeItem('printfood_local_cart');
+      localStorage.removeItem(LOCAL_ACTIVE_ATTENDANT_KEY);
+      localStorage.removeItem(LOCAL_ADMIN_AUTH_KEY);
+      localStorage.removeItem(LOCAL_ATTENDANTS_KEY);
+      localStorage.removeItem(LOCAL_PRODUCTS_KEY);
+      localStorage.removeItem(LOCAL_CATEGORIES_KEY);
+      window.dispatchEvent(new CustomEvent('printfood:attendant-changed', { detail: null }));
+      window.dispatchEvent(new CustomEvent('printfood:admin-auth-changed', { detail: null }));
+    }
+    window.dispatchEvent(new CustomEvent('printfood:business-changed', { detail: businessId }));
+  },
+
+  async listBusinesses(): Promise<{ data: Business[]; error: any }> {
+    if (this.isDemoMode || !isSupabaseConfigured()) {
+      const saved = localStorage.getItem(LOCAL_BUSINESS_KEY);
+      return { data: saved ? [JSON.parse(saved)] : [DEFAULT_BUSINESS], error: null };
+    }
+
+    try {
+      const { data, error } = await supabase
+        .from('business')
+        .select('*')
+        .order('created_at', { ascending: true });
+      if (error) return { data: [], error };
+      return { data: (data || []).map(mergeBusinessMeta), error: null };
+    } catch (err) {
+      return { data: [], error: err };
+    }
+  },
+
   async getBusiness(): Promise<{ data: Business | null; error: any }> {
     if (this.isDemoMode || !isSupabaseConfigured()) {
       const saved = localStorage.getItem(LOCAL_BUSINESS_KEY);
@@ -68,29 +171,133 @@ export const supabaseService = {
     }
 
     try {
-      const { data, error } = await supabase.from('business').select('*').limit(1).maybeSingle();
-      return { data, error };
+      const activeId = this.getActiveBusinessId();
+      if (activeId) {
+        const { data, error } = await supabase
+          .from('business')
+          .select('*')
+          .eq('id', activeId)
+          .maybeSingle();
+        if (error) return { data: null, error };
+        if (data) {
+          const merged = mergeBusinessMeta(data);
+          localStorage.setItem(LOCAL_BUSINESS_KEY, JSON.stringify(merged));
+          return { data: merged, error: null };
+        }
+        // ID salvo não existe mais no banco -> limpa seleção
+        localStorage.removeItem(ACTIVE_BUSINESS_ID_KEY);
+      }
+
+      // Verifica conexão e se há empresas cadastradas; retorna null para abrir o seletor multiempresa
+      const { error } = await supabase.from('business').select('id').limit(1);
+      if (error) return { data: null, error };
+      return { data: null, error: null };
+    } catch (err) {
+      return { data: null, error: err };
+    }
+  },
+
+  async createBusiness(payload: {
+    name: string;
+    document?: string;
+    phone?: string;
+    owner_email?: string;
+    access_password?: string;
+    stone_code?: string;
+  }): Promise<{ data: Business | null; error: any }> {
+    const newId = uuidv4();
+    const record: any = {
+      id: newId,
+      name: payload.name.trim(),
+      document: (payload.document || '').trim() || null,
+      phone: (payload.phone || '').trim() || null,
+      owner_email: (payload.owner_email || '').trim().toLowerCase() || null,
+      access_password: (payload.access_password || '').trim() || null,
+      stone_code: (payload.stone_code || '').trim() || null,
+    };
+
+    saveBusinessMeta(newId, {
+      owner_email: record.owner_email,
+      access_password: record.access_password,
+      stone_code: record.stone_code,
+    });
+
+    try {
+      const { data, error } = await supabase.from('business').insert([record]).select().single();
+      if (error) {
+        if (
+          error.code === '42703' ||
+          error.code === 'PGRST204' ||
+          (error.message && (error.message.includes('column') || error.message.includes('owner_email') || error.message.includes('access_password') || error.message.includes('stone_code')))
+        ) {
+          const coreRecord = {
+            id: newId,
+            name: record.name,
+            document: record.document,
+            phone: record.phone,
+          };
+          const { data: retryData, error: retryError } = await supabase
+            .from('business')
+            .insert([coreRecord])
+            .select()
+            .single();
+          if (retryError) return { data: null, error: retryError };
+          const merged = mergeBusinessMeta(retryData);
+          this.setActiveBusinessId(merged.id);
+          localStorage.setItem(LOCAL_BUSINESS_KEY, JSON.stringify(merged));
+          return { data: merged, error: null };
+        }
+        return { data: null, error };
+      }
+
+      const merged = mergeBusinessMeta(data);
+      this.setActiveBusinessId(merged.id);
+      localStorage.setItem(LOCAL_BUSINESS_KEY, JSON.stringify(merged));
+      return { data: merged, error: null };
     } catch (err) {
       return { data: null, error: err };
     }
   },
 
   async updateBusiness(business: Business): Promise<Business> {
+    saveBusinessMeta(business.id, {
+      owner_email: business.owner_email || null,
+      access_password: business.access_password || null,
+      stone_code: business.stone_code || null,
+    });
     localStorage.setItem(LOCAL_BUSINESS_KEY, JSON.stringify(business));
     
     if (!this.isDemoMode && isSupabaseConfigured()) {
       try {
-        const { data } = await supabase
+        const updatePayload: any = {
+          name: business.name,
+          document: business.document,
+          phone: business.phone,
+          owner_email: business.owner_email || null,
+          access_password: business.access_password || null,
+          stone_code: business.stone_code || null,
+        };
+        const { data, error } = await supabase
           .from('business')
-          .update({
-            name: business.name,
-            document: business.document,
-            phone: business.phone
-          })
+          .update(updatePayload)
           .eq('id', business.id)
           .select()
           .single();
-        if (data) return data;
+
+        if (error && (error.code === '42703' || error.code === 'PGRST204' || (error.message && error.message.includes('column')))) {
+          const { data: retryData } = await supabase
+            .from('business')
+            .update({
+              name: business.name,
+              document: business.document,
+              phone: business.phone,
+            })
+            .eq('id', business.id)
+            .select()
+            .single();
+          if (retryData) return mergeBusinessMeta(retryData);
+        }
+        if (data) return mergeBusinessMeta(data);
       } catch (err) {
         console.warn('Supabase business update failed, using local:', err);
       }
@@ -317,10 +524,10 @@ export const supabaseService = {
 
   async getTodayOrders(businessId: string): Promise<Order[]> {
     if (this.isDemoMode || !isSupabaseConfigured()) {
-      const allOrders = await getLocalOrdersUnified();
+      const allOrders = await getLocalOrdersUnified(businessId);
       const today = new Date();
       today.setHours(0, 0, 0, 0);
-      return allOrders.filter(o => new Date(o.created_at || Date.now()) >= today);
+      return allOrders.filter(o => new Date(o.created_at || Date.now()) >= today).map(mergeOrderStoneMeta);
     }
 
     try {
@@ -337,24 +544,25 @@ export const supabaseService = {
       if (error) throw error;
 
       if (data) {
-        for (const order of data) {
+        const merged = data.map(mergeOrderStoneMeta);
+        for (const order of merged) {
           await saveLocalOrderUnified(order);
         }
-        return data;
+        return merged;
       }
       return [];
     } catch (err) {
       console.warn('Erro ao buscar pedidos do dia no Supabase, usando cache local:', err);
-      const allOrders = await getLocalOrdersUnified();
+      const allOrders = await getLocalOrdersUnified(businessId);
       const today = new Date();
       today.setHours(0, 0, 0, 0);
-      return allOrders.filter(o => new Date(o.created_at || Date.now()) >= today);
+      return allOrders.filter(o => new Date(o.created_at || Date.now()) >= today).map(mergeOrderStoneMeta);
     }
   },
 
   async getAllOrders(businessId: string): Promise<Order[]> {
     if (this.isDemoMode || !isSupabaseConfigured()) {
-      return await getLocalOrdersUnified();
+      return (await getLocalOrdersUnified(businessId)).map(mergeOrderStoneMeta);
     }
 
     try {
@@ -364,11 +572,30 @@ export const supabaseService = {
         .eq('business_id', businessId)
         .order('created_at', { ascending: false });
       if (error) throw error;
-      if (data) return data;
+      if (data) return data.map(mergeOrderStoneMeta);
       return [];
     } catch (err) {
       console.warn('Erro ao buscar todos os pedidos no Supabase, usando cache local:', err);
-      return await getLocalOrdersUnified();
+      return (await getLocalOrdersUnified(businessId)).map(mergeOrderStoneMeta);
+    }
+  },
+
+  async getAllOrdersForMaster(): Promise<Order[]> {
+    if (this.isDemoMode || !isSupabaseConfigured()) {
+      return (await getLocalOrdersUnified()).map(mergeOrderStoneMeta);
+    }
+
+    try {
+      const { data, error } = await supabase
+        .from('orders')
+        .select('*')
+        .order('created_at', { ascending: false });
+      if (error) throw error;
+      if (data) return data.map(mergeOrderStoneMeta);
+      return [];
+    } catch (err) {
+      console.warn('Erro ao buscar consolidado master no Supabase, usando cache local:', err);
+      return (await getLocalOrdersUnified()).map(mergeOrderStoneMeta);
     }
   },
 
@@ -376,7 +603,7 @@ export const supabaseService = {
     orderData: Omit<Order, 'id' | 'created_at' | 'ticket_number'>, 
     items: Omit<OrderItem, 'id' | 'order_id'>[]
   ): Promise<Order | null> {
-    const allOrders = await getLocalOrdersUnified();
+    const allOrders = await getLocalOrdersUnified(orderData.business_id);
     const nextNumber = String(allOrders.length + 1).padStart(3, '0');
 
     if (this.isDemoMode || !isSupabaseConfigured()) {
@@ -390,8 +617,16 @@ export const supabaseService = {
         order_status: orderData.order_status,
         customer_name: orderData.customer_name,
         attendant_name: orderData.attendant_name || null,
+        stone_atk: orderData.stone_atk || null,
+        stone_brand: orderData.stone_brand || null,
+        stone_auth_code: orderData.stone_auth_code || null,
         created_at: new Date().toISOString()
       };
+      saveOrderStoneMeta(newOrder.id, {
+        stone_atk: newOrder.stone_atk,
+        stone_brand: newOrder.stone_brand,
+        stone_auth_code: newOrder.stone_auth_code,
+      });
       await saveLocalOrderUnified(newOrder);
       window.dispatchEvent(new CustomEvent('printfood:order-created', { detail: newOrder }));
       return newOrder;
@@ -405,25 +640,66 @@ export const supabaseService = {
       
       const nextTicketNumber = String((count || 0) + 1).padStart(3, '0');
 
+      const insertPayload = { ...orderData, ticket_number: nextTicketNumber };
+      let orderResult: Order | null = null;
+
       const { data: order, error: oError } = await supabase
         .from('orders')
-        .insert([{ ...orderData, ticket_number: nextTicketNumber }])
+        .insert([insertPayload])
         .select()
         .single();
 
-      if (oError || !order) throw oError;
+      if (oError) {
+        if (
+          oError.code === '42703' ||
+          oError.code === 'PGRST204' ||
+          (oError.message && (
+            oError.message.includes('column') ||
+            oError.message.includes('stone_atk') ||
+            oError.message.includes('stone_brand') ||
+            oError.message.includes('stone_auth_code')
+          ))
+        ) {
+          const corePayload = { ...insertPayload };
+          delete (corePayload as any).stone_atk;
+          delete (corePayload as any).stone_brand;
+          delete (corePayload as any).stone_auth_code;
 
-      await saveLocalOrderUnified(order);
+          const { data: retryOrder, error: retryErr } = await supabase
+            .from('orders')
+            .insert([corePayload])
+            .select()
+            .single();
+
+          if (retryErr || !retryOrder) throw retryErr;
+          orderResult = retryOrder;
+        } else {
+          throw oError;
+        }
+      } else {
+        orderResult = order;
+      }
+
+      if (!orderResult) throw new Error('Falha ao criar pedido');
+
+      saveOrderStoneMeta(orderResult.id, {
+        stone_atk: orderData.stone_atk || null,
+        stone_brand: orderData.stone_brand || null,
+        stone_auth_code: orderData.stone_auth_code || null,
+      });
+
+      const mergedOrder = mergeOrderStoneMeta(orderResult);
+      await saveLocalOrderUnified(mergedOrder);
 
       const itemsToInsert = items.map(item => ({
         ...item,
-        order_id: order.id
+        order_id: mergedOrder.id
       }));
 
       await supabase.from('order_items').insert(itemsToInsert);
 
-      window.dispatchEvent(new CustomEvent('printfood:order-created', { detail: order }));
-      return order;
+      window.dispatchEvent(new CustomEvent('printfood:order-created', { detail: mergedOrder }));
+      return mergedOrder;
     } catch (err) {
       console.warn('Fallback para armazenamento local unificado:', err);
       const newOrder: Order = {
@@ -436,8 +712,16 @@ export const supabaseService = {
         order_status: orderData.order_status,
         customer_name: orderData.customer_name,
         attendant_name: orderData.attendant_name || null,
+        stone_atk: orderData.stone_atk || null,
+        stone_brand: orderData.stone_brand || null,
+        stone_auth_code: orderData.stone_auth_code || null,
         created_at: new Date().toISOString()
       };
+      saveOrderStoneMeta(newOrder.id, {
+        stone_atk: newOrder.stone_atk,
+        stone_brand: newOrder.stone_brand,
+        stone_auth_code: newOrder.stone_auth_code,
+      });
       await saveLocalOrderUnified(newOrder);
       window.dispatchEvent(new CustomEvent('printfood:order-created', { detail: newOrder }));
       return newOrder;
@@ -464,6 +748,38 @@ export const supabaseService = {
       return true;
     } catch (err) {
       console.warn('Supabase status update failed, local updated:', err);
+      return true;
+    }
+  },
+
+  async cancelOrderPayment(orderId: string): Promise<boolean> {
+    const allOrders = await getLocalOrdersUnified();
+    const updatedOrders = allOrders.map(o =>
+      o.id === orderId ? { ...o, order_status: 'cancelado', payment_status: 'cancelled' } : o
+    );
+    const targetOrder = updatedOrders.find(o => o.id === orderId);
+    if (targetOrder) {
+      await saveLocalOrderUnified(targetOrder);
+    }
+    window.dispatchEvent(
+      new CustomEvent('printfood:order-updated', {
+        detail: { id: orderId, status: 'cancelado', payment_status: 'cancelled' },
+      })
+    );
+
+    if (this.isDemoMode || !isSupabaseConfigured()) {
+      return true;
+    }
+
+    try {
+      const { error } = await supabase
+        .from('orders')
+        .update({ order_status: 'cancelado', payment_status: 'cancelled' })
+        .eq('id', orderId);
+      if (error) throw error;
+      return true;
+    } catch (err) {
+      console.warn('Supabase cancelOrderPayment failed, local updated:', err);
       return true;
     }
   },
@@ -637,9 +953,14 @@ export const supabaseService = {
       }
     } else {
       localStorage.setItem(LOCAL_ACTIVE_ATTENDANT_KEY, JSON.stringify(attendant));
-      // Se for um atendente cadastrado (celular), configura automaticamente o perfil como Móvel -> PC
       const currentConfig = this.getPrinterConfig();
-      if (attendant.role === 'atendente' || attendant.id !== 'att-caixa-1') {
+      if (currentConfig.targetMode === 'stone_smartpos') {
+        this.savePrinterConfig({
+          ...currentConfig,
+          stationName: `Stone (${attendant.name})`
+        });
+      } else if (attendant.role === 'atendente' || attendant.id !== 'att-caixa-1') {
+        // Se for um atendente cadastrado (celular), configura automaticamente o perfil como Móvel -> PC
         this.savePrinterConfig({
           ...currentConfig,
           targetMode: 'mobile_send_to_pc',
@@ -951,8 +1272,36 @@ export const supabaseService = {
       return { success: true, user };
     }
 
-    // 2. Atendentes e Caixas previamente cadastrados
+    // 1b. Dono / Administrador da Empresa Ativa (Multiempresa)
     try {
+      const savedBiz = localStorage.getItem(LOCAL_BUSINESS_KEY);
+      if (savedBiz) {
+        const biz: Business = mergeBusinessMeta(JSON.parse(savedBiz));
+        if (
+          biz.owner_email &&
+          biz.access_password &&
+          biz.owner_email.trim().toLowerCase() === cleanEmail &&
+          biz.access_password.trim() === cleanPassword
+        ) {
+          const user: SystemUser = {
+            email: biz.owner_email,
+            name: `Gestor • ${biz.name}`,
+            role: 'caixa',
+            business_id: biz.id,
+            authenticated_at: new Date().toISOString(),
+          };
+          localStorage.setItem(LOCAL_ADMIN_AUTH_KEY, JSON.stringify(user));
+          window.dispatchEvent(new CustomEvent('printfood:admin-auth-changed', { detail: user }));
+          return { success: true, user };
+        }
+      }
+    } catch {
+      // ignore
+    }
+
+    // 2. Atendentes e Caixas previamente cadastrados (isolados pela empresa ativa)
+    try {
+      const activeBizId = this.getActiveBusinessId();
       let attendantsList: Attendant[] = [];
       const saved = localStorage.getItem(LOCAL_ATTENDANTS_KEY);
       if (saved) {
@@ -965,10 +1314,14 @@ export const supabaseService = {
         attendantsList = DEFAULT_ATTENDANTS;
       }
 
-      // Se conectado ao Supabase, tenta carregar atualizado
+      // Se conectado ao Supabase, tenta carregar atualizado apenas da empresa ativa
       if (isSupabaseConfigured() && !this.isDemoMode) {
         try {
-          const { data } = await supabase.from('attendants').select('*').eq('active', true);
+          let query = supabase.from('attendants').select('*').eq('active', true);
+          if (activeBizId) {
+            query = query.eq('business_id', activeBizId);
+          }
+          const { data } = await query;
           if (data && data.length > 0) {
             attendantsList = data;
           }
@@ -979,6 +1332,7 @@ export const supabaseService = {
 
       const matched = attendantsList.find(a => 
         a.active !== false &&
+        (!activeBizId || a.business_id === activeBizId) &&
         (a.email || '').trim().toLowerCase() === cleanEmail &&
         (a.password || '').trim() === cleanPassword
       );

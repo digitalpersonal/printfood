@@ -38,10 +38,14 @@ export const DEFAULT_PRINTER_CONFIG: PrinterConfig = {
   headerCustomText: 'BEM-VINDO AO EVENTO',
   footerCustomText: 'OBRIGADO PELA PREFERÊNCIA!',
   directPrinting: false,
-  autoCleanupHours: 0
+  autoCleanupHours: 0,
+  stoneReturnScheme: 'printfood',
+  stoneAutoPayOnCard: true,
+  stonePrintTarget: 'internal_printer',
+  stoneShowPrintFeedback: false
 };
 
-export const SQL_SCHEMA_SCRIPT = `-- Configuração do Schema do PrintFood no Supabase
+export const SQL_SCHEMA_SCRIPT = `-- Configuração do Schema do PrintFood no Supabase (Multiempresa)
 
 -- 1. Criação das Tabelas
 CREATE TABLE IF NOT EXISTS business (
@@ -49,8 +53,15 @@ CREATE TABLE IF NOT EXISTS business (
   name TEXT NOT NULL,
   document TEXT,
   phone TEXT,
+  owner_email TEXT,
+  access_password TEXT,
+  stone_code TEXT,
   created_at TIMESTAMPTZ DEFAULT now()
 );
+
+ALTER TABLE business ADD COLUMN IF NOT EXISTS owner_email TEXT;
+ALTER TABLE business ADD COLUMN IF NOT EXISTS access_password TEXT;
+ALTER TABLE business ADD COLUMN IF NOT EXISTS stone_code TEXT;
 
 CREATE TABLE IF NOT EXISTS categories (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -81,8 +92,15 @@ CREATE TABLE IF NOT EXISTS orders (
   order_status TEXT NOT NULL DEFAULT 'pago',
   customer_name TEXT,
   attendant_name TEXT,
+  stone_atk TEXT,
+  stone_brand TEXT,
+  stone_auth_code TEXT,
   created_at TIMESTAMPTZ DEFAULT now()
 );
+
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS stone_atk TEXT;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS stone_brand TEXT;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS stone_auth_code TEXT;
 
 CREATE TABLE IF NOT EXISTS order_items (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

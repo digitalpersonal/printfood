@@ -7,6 +7,9 @@ export interface Business {
   name: string;
   document: string | null;
   phone: string | null;
+  owner_email?: string | null;
+  access_password?: string | null;
+  stone_code?: string | null;
   created_at: string;
 }
 
@@ -39,6 +42,9 @@ export interface Order {
   order_status: string;
   customer_name: string | null;
   attendant_name?: string | null;
+  stone_atk?: string | null;
+  stone_brand?: string | null;
+  stone_auth_code?: string | null;
   created_at: string;
 }
 
@@ -66,15 +72,15 @@ export interface Attendant {
   created_at?: string;
 }
 
-export type PrintTargetMode = 'local' | 'mobile_send_to_pc' | 'pc_spooler_server';
+export type PrintTargetMode = 'local' | 'mobile_send_to_pc' | 'pc_spooler_server' | 'stone_smartpos';
 export type PrinterPaperWidth = '58mm' | '80mm';
-export type PrinterType = 'browser' | 'network' | 'bluetooth' | 'escpos_usb';
+export type PrinterType = 'browser' | 'network' | 'bluetooth' | 'escpos_usb' | 'stone_deeplink';
 
 export interface PrinterConfig {
   printerType: PrinterType;
   paperWidth: PrinterPaperWidth;
   targetMode: PrintTargetMode;
-  stationName: string; // ex: "Caixa Principal PC", "Celular Atendente 1"
+  stationName: string; // ex: "Caixa Principal PC", "Celular Atendente 1", "Maquininha Stone 01"
   autoPrintOnOrder: boolean;
   printCopies: number; // 1 ou 2
   separateVouchersByItem: boolean; // Imprimir 1 ficha para cada item ou ficha única com resumo
@@ -88,6 +94,11 @@ export interface PrinterConfig {
   usbPrinterProductId?: number;
   autoCleanupHours?: number;
   categoryMappings?: Record<string, { vendorId: number; productId: number; deviceName: string }>;
+  stoneReturnScheme?: string;
+  stoneAutoPayOnCard?: boolean;
+  stonePrintTarget?: 'internal_printer' | 'pc_spooler';
+  stoneShowPrintFeedback?: boolean;
+  stoneSendOrderId?: boolean;
 }
 
 export interface PrintJob {

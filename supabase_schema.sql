@@ -1,13 +1,20 @@
 -- Configuração do Schema do GuaraFicha no Supabase
 
--- 1. Criação das Tabelas
+-- 1. Criação das Tabelas (Multiempresa)
 CREATE TABLE IF NOT EXISTS business (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   name TEXT NOT NULL,
   document TEXT,
   phone TEXT,
+  owner_email TEXT,
+  access_password TEXT,
+  stone_code TEXT,
   created_at TIMESTAMPTZ DEFAULT now()
 );
+
+ALTER TABLE business ADD COLUMN IF NOT EXISTS owner_email TEXT;
+ALTER TABLE business ADD COLUMN IF NOT EXISTS access_password TEXT;
+ALTER TABLE business ADD COLUMN IF NOT EXISTS stone_code TEXT;
 
 CREATE TABLE IF NOT EXISTS categories (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -38,8 +45,15 @@ CREATE TABLE IF NOT EXISTS orders (
   order_status TEXT NOT NULL DEFAULT 'pago',
   customer_name TEXT,
   attendant_name TEXT,
+  stone_atk TEXT,
+  stone_brand TEXT,
+  stone_auth_code TEXT,
   created_at TIMESTAMPTZ DEFAULT now()
 );
+
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS stone_atk TEXT;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS stone_brand TEXT;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS stone_auth_code TEXT;
 
 CREATE TABLE IF NOT EXISTS order_items (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -56,11 +70,16 @@ CREATE TABLE IF NOT EXISTS attendants (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   business_id UUID REFERENCES business(id) ON DELETE CASCADE,
   name TEXT NOT NULL,
-  code TEXT NOT NULL,
+  email TEXT,
+  password TEXT,
+  code TEXT NOT NULL DEFAULT '01',
   role TEXT DEFAULT 'caixa',
   active BOOLEAN DEFAULT true,
   created_at TIMESTAMPTZ DEFAULT now()
 );
+
+ALTER TABLE attendants ADD COLUMN IF NOT EXISTS email TEXT;
+ALTER TABLE attendants ADD COLUMN IF NOT EXISTS password TEXT;
 
 -- Fila de Impressão Remota (Celular -> PC)
 CREATE TABLE IF NOT EXISTS print_jobs (
