@@ -1,7 +1,7 @@
 import { supabase, isSupabaseConfigured, uuidv4 } from '../lib/supabase';
 import { Business, Category, Product, Order, OrderItem, Attendant, PrinterConfig, PrintJob, AdminUser, SystemUser } from '../types';
 import { DEFAULT_BUSINESS, DEFAULT_CATEGORIES, DEFAULT_PRODUCTS, DEFAULT_ATTENDANTS, DEFAULT_PRINTER_CONFIG, DEFAULT_ADMIN, MASTER_ADMIN_VERIFIER } from '../data/initialData';
-import { saveOrderOffline, savePrintJobOffline, getOrdersOffline, getPrintJobsOffline } from '../lib/offlineDb';
+import { saveOrderOffline, savePrintJobOffline, getOrdersOffline, getPrintJobsOffline, getDB } from '../lib/offlineDb';
 import { hashPassword, isPasswordHashed, verifyMasterCredentials, verifyStoredPassword } from '../lib/authCrypto';
 
 const LOCAL_ORDERS_KEY = 'printfood_local_orders';
@@ -718,7 +718,6 @@ export const supabaseService = {
     }
 
     try {
-      const { getDB } = await import('../lib/offlineDb');
       const db = await getDB();
       await db.delete('orders', orderId);
     } catch {
